@@ -1515,3 +1515,9 @@ input.otp{font-size:22px;letter-spacing:.35em;text-align:center;font-variant-num
 .bk-docs{margin-top:10px;padding-top:8px;border-top:1px solid var(--line,#e5e7eb)}.bk-dl{display:flex;flex-wrap:wrap;gap:6px 14px;margin:6px 0}
 .bk-push td{vertical-align:top}.bk-push .num{text-align:right;white-space:nowrap}
 @media (max-width:1000px){.bk-row{grid-template-columns:minmax(0,1fr)}}
+/* v124: bulk delete in All work */
+.bulk-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 12px;margin:6px 0 8px;border:1px dashed var(--line,#d0d5dd);border-radius:10px;font-size:.9rem}
+.bulk-bar.on{border-style:solid;border-color:#f1c6c2;background:rgba(239,68,68,.06)}
+td.pick,th.pick{width:34px;text-align:center}
+tr.picked td{background:rgba(239,68,68,.06)}
+.btn.primary.danger{background:var(--red,#dc2626);border-color:var(--red,#dc2626);color:#fff}

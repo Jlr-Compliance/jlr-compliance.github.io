@@ -2456,7 +2456,7 @@ function dataCell(r, can) {
   const wl = can && c && c.phone ? `<a class="small" href="${esc(waShare(docsRequestMsg(c, r), c.phone))}" target="_blank" rel="noopener" title="Ask client on Telegram">Telegram</a>` : '';
   return `${fuLine(r)}<div class="row-acts">${can ? `<button class="link small" data-got="${r.id}">Got data</button>` : ''}${can && 'fu_count' in r ? `<button class="link small" data-fu="${r.id}">Follow-up</button>` : ''}${g ? `<a class="small" href="${esc(g)}" target="_blank" rel="noopener">Check mail</a>` : ''}${wl}</div>`;
 }
-function taskTable(rows, { showArn = true, showAssigned = true } = {}) {
+function taskTable(rows, { showArn = true, showAssigned = true, pick = null } = {}) {   // pick: { sel:Set, filedOk } → tick boxes for bulk delete (v124)
   if (!rows.length) return '<div class="table-wrap"><div class="empty">Nothing here 🎉</div></div>';
   const t = today();
   const body = rows.map(r => {
@@ -2468,7 +2468,9 @@ function taskTable(rows, { showArn = true, showAssigned = true } = {}) {
     const assignedCell = isManager()
       ? `<select data-assign="${r.id}" aria-label="Assigned to">${staffOpts(r.assigned_to || '')}</select>`
       : esc(profName(r.assigned_to) || '—');
-    return `<tr class="${late ? 'overdue' : ''}">
+    const lock = pick && r.status === 'Filed' && !pick.filedOk;
+    return `<tr class="${late ? 'overdue' : ''}${pick && pick.sel.has(r.id) ? ' picked' : ''}">
+      ${pick ? `<td class="pick"><input type="checkbox" data-tpick="${r.id}" ${pick.sel.has(r.id) ? 'checked' : ''} ${lock ? 'disabled title="Filed — tick “Include filed” to select"' : ''} aria-label="Select ${esc(clientName(r.client_id))} ${esc(r.return_name)} ${esc(r.period || '')}"></td>` : ''}
       <td class="wrap"><b>${esc(clientName(r.client_id))}</b></td>
       <td>${wtBadge(r.work_type)}</td>
       <td>${esc(r.return_name)}<div class="muted small">${esc(r.period)}</div>${progChip(r)}</td>
@@ -2478,7 +2480,7 @@ function taskTable(rows, { showArn = true, showAssigned = true } = {}) {
       ${showArn ? `<td class="small">${esc(r.arn || '')}${r.filed_on ? `<div class="muted">${fmtDate(r.filed_on)}</div>` : ''}</td>` : ''}
       <td class="row-btns"><button class="btn sm" data-edit="${r.id}">${can ? 'Edit' : 'View'}</button>${hasChecklist(r) ? `<button class="btn sm" data-chk="${r.id}" title="Checklist">☑ Checklist</button>` : ''}${can ? `<button class="btn sm ghost" data-lgk="${r.client_id}" title="Portal logins for this client" aria-label="Portal logins">🔑</button>` : ''}${can && r.work_type === 'GST' && /GSTR-(1|3B)\b/.test(r.return_name) && periodToMonth(r.period) ? `<button class="btn sm ghost" data-grv="${r.id}" title="GST review for this month" aria-label="GST review">📊</button>` : ''}</td></tr>`;
   }).join('');
-  return `<div class="table-wrap"><table><thead><tr><th>Client</th><th>Type</th><th>Return / Period</th><th>Due</th><th>Status</th>
+  return `<div class="table-wrap"><table><thead><tr>${pick ? '<th class="pick"><input type="checkbox" data-tpickall aria-label="Select all shown"></th>' : ''}<th>Client</th><th>Type</th><th>Return / Period</th><th>Due</th><th>Status</th>
     ${showAssigned ? '<th>Assigned</th>' : ''}${showArn ? '<th>ARN / Filed</th>' : ''}<th></th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
@@ -3225,7 +3227,46 @@ VIEWS.work = async v => {
   const render = () => {
     const f = filtered();
     WT_TABS.forEach(([k]) => { const n = $(`[data-n="${k}"]`); if (n) n.textContent = rows.filter(r => inTab(r, k)).length; });
-    list.innerHTML = `<div class="count">${f.length} item${f.length === 1 ? '' : 's'}${rows.length >= 3000 ? ' (first 3000 — narrow the filters)' : ''}</div>` + taskTable(f);
+    const P = isPartner() ? { sel, filedOk } : null;
+    [...sel].forEach(id => { const r = rows.find(x => x.id === id); if (!r || (r.status === 'Filed' && !filedOk)) sel.delete(id); });
+    const shownPick = f.filter(r => filedOk || r.status !== 'Filed'), allOn = shownPick.length && shownPick.every(r => sel.has(r.id));
+    list.innerHTML = `<div class="count">${f.length} item${f.length === 1 ? '' : 's'}${rows.length >= 3000 ? ' (first 3000 — narrow the filters)' : ''}</div>`
+      + (P ? `<div class="bulk-bar${sel.size ? ' on' : ''}"><span><b>${sel.size}</b> ticked</span>${sel.size ? '<button class="link" id="pkNone">untick all</button>' : '<span class="muted small">Filter the list, then tick rows (or the box at the top) to delete many at once</span>'}
+          <label class="check small"><input type="checkbox" id="pkFiled" ${filedOk ? 'checked' : ''}> Include filed</label><span class="spacer"></span>
+          <button class="btn sm danger" id="pkDel" ${sel.size ? '' : 'disabled'}>Delete selected (${sel.size})</button></div>` : '')
+      + taskTable(f, { pick: P });
+    if (!P) return;
+    const all = $('[data-tpickall]', list); if (all) { all.checked = !!allOn; all.indeterminate = !allOn && shownPick.some(r => sel.has(r.id)); }
+    $('#pkFiled', list).onchange = e => { filedOk = e.target.checked; render(); };
+    const none = $('#pkNone', list); if (none) none.onclick = () => { sel.clear(); render(); };
+    $('#pkDel', list).onclick = () => bulkDelete();
+  };
+  const sel = new Set(); let filedOk = false;
+  list.addEventListener('change', e => {
+    const t = e.target;
+    if (t.matches('[data-tpick]')) { t.checked ? sel.add(t.dataset.tpick) : sel.delete(t.dataset.tpick); render(); }
+    else if (t.matches('[data-tpickall]')) { filtered().filter(r => filedOk || r.status !== 'Filed').forEach(r => t.checked ? sel.add(r.id) : sel.delete(r.id)); render(); }
+  });
+  const bulkDelete = () => {
+    const L = rows.filter(r => sel.has(r.id)); if (!L.length) return;
+    const filed = L.filter(r => r.status === 'Filed').length, byRet = {};
+    L.forEach(r => { const k = `${r.return_name} ${r.period || ''}`.trim(); byRet[k] = (byRet[k] || 0) + 1; });
+    const m = modal(`Delete ${L.length} work item${L.length > 1 ? 's' : ''}?`, `
+      <p><b>This cannot be undone.</b> Their checklists and follow-ups are deleted too. Saved acknowledgements and client uploads stay (no longer linked to a task).</p>
+      ${filed ? `<p class="note warn small">${filed} of them ${filed > 1 ? 'are' : 'is'} <b>Filed</b>.</p>` : ''}
+      <div class="small"><b>What is ticked</b>${Object.entries(byRet).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => `<div>${esc(k)} — ${n}</div>`).join('')}${Object.keys(byRet).length > 8 ? `<div class="muted">…and ${Object.keys(byRet).length - 8} more kinds</div>` : ''}</div>
+      <div class="table-wrap" style="max-height:220px;overflow:auto;margin-top:8px"><table class="small"><tbody>${L.slice(0, 50).map(r => `<tr><td>${esc(clientName(r.client_id))}</td><td>${esc(r.return_name)} ${esc(r.period || '')}</td><td>${fmtDate(r.due_date)}</td><td>${esc(r.status)}</td></tr>`).join('')}</tbody></table>${L.length > 50 ? `<div class="muted small">…and ${L.length - 50} more</div>` : ''}</div>
+      <label style="margin-top:10px;display:block">Type <b>${L.length}</b> to confirm <input id="pkN" inputmode="numeric" autocomplete="off" style="width:90px"></label>`,
+      { saveText: `Delete ${L.length}`, onSave: async () => {
+        if ($('#pkN', m.el).value.trim() !== String(L.length)) { toast(`Type ${L.length} to confirm`, true); return false; }
+        const ids = L.map(r => r.id); let done = 0;
+        try {
+          for (let i = 0; i < ids.length; i += 200) { const part = ids.slice(i, i + 200); await must(sb.from('tasks').delete().in('id', part)); done += part.length; }
+          AUDIT.event('tasks_bulk_delete', `${done} work items: ${Object.entries(byRet).slice(0, 6).map(([k, n]) => `${k} ×${n}`).join(', ')}`);
+          toast(`Deleted ${done} work item${done > 1 ? 's' : ''}`); sel.clear(); load();
+        } catch (e) { toast(`${done ? `Deleted ${done}, then stopped: ` : ''}${friendly(e)}`, true); sel.clear(); load(); return false; }
+      } });
+    const btn = $('[data-save], .modal-foot .btn.primary', m.el); if (btn) btn.classList.add('danger');
   };
   bindTaskTable(list, { find: fn => rows.find(fn) }, load);
   const set = (k, val) => { wf[k] = val; load(); };
@@ -9705,7 +9746,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v123';
+const APP_VER = 'jlr-shell-v124';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -10105,7 +10146,7 @@ const BK = (() => {
     const rate = b => { const t = +b.t || 0, g = (+b.ig || 0) + (+b.cg || 0) + (+b.sg || 0); return t ? Math.round(g / t * 100) : 0; };
     const purFor = b => { const rt = rate(b); return pur.find(n => new RegExp(`(^|\\D)${rt}\\s*%`).test(n)) || pur[0] || ''; };
     const dl = (id, list) => `<datalist id="${id}">${list.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
-    const m = modal(`Push ${bills.length} missing GSTR-2B bill${bills.length > 1 ? 's' : ''} to Tally — ${esc(r.company || '')}`, `
+    const m = modal(`Push ${bills.length} missing GSTR-2B bill${bills.length > 1 ? 's' : ''} to Tally — ${r.company || ''}`, `
       <p class="small muted" style="margin-top:0">These bills are in GSTR-2B for ${monthName(ym)} but not in the Tally books. Check the supplier and purchase ledgers, then send. Nothing goes to Tally until you click <b>Send to Tally</b>.</p>
       ${dl('bkCr', cred.map(l => l[0]))}${dl('bkPu', pur)}${dl('bkTx', tx)}
       <div class="table-wrap"><table class="bk-push"><thead><tr><th></th><th>Supplier ledger</th><th>Bill no · date</th><th class="num">Taxable</th><th class="num">GST</th><th>Purchase ledger</th></tr></thead><tbody>
@@ -10181,7 +10222,7 @@ const BK = (() => {
     const cand = isNew ? clients.filter(c => c.active !== false && !have.has(c.id)).sort((a, b) => a.name.localeCompare(b.name)) : [];
     if (isNew && !cand.length) return toast('All clients are already in Bookkeeping', true);
     r = r || { software: 'tally', close_day: 10, docs: ['Bank statement', 'Purchase bills', 'Sales bills'] };
-    const m = modal(isNew ? 'Add client to Bookkeeping' : `Bookkeeping — ${esc(clientName(r.client_id))}`, `
+    const m = modal(isNew ? 'Add client to Bookkeeping' : `Bookkeeping — ${clientName(r.client_id)}`, `
       ${isNew ? `<label>Client <input list="bkCl" id="bkC" placeholder="Type client name" style="width:100%"></label><datalist id="bkCl">${cand.map(c => `<option value="${esc(c.name)}">`).join('')}</datalist>` : ''}
       <div class="grid2"><label>Books kept in <select id="bkSw"><option value="tally" ${r.software === 'tally' ? 'selected' : ''}>Tally Prime</option><option value="zoho" ${r.software === 'zoho' ? 'selected' : ''}>Zoho Books</option><option value="other" ${r.software === 'other' ? 'selected' : ''}>Other</option></select></label>
         <label>Staff <select id="bkSf">${staffOpts(r.staff || '', { blank: `Client's staff (${profName((clientById(r.client_id) || {}).default_staff) || '—'})` })}</select></label></div>
