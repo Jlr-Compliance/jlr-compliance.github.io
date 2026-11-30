@@ -1939,7 +1939,7 @@ const YR = (() => {
   async function load(c, fs) {
     const M = GFY.months(fs), p1 = `${M[0]}-01`, p12 = `${M[11]}-01`;
     const [gm, yd, pl, tk, ar, pi] = await Promise.all([
-      safe(sb.from('gst_months').select('period,sales,purchases,gstr2b,gstr1,gstr3b,summary,reco').eq('client_id', c.id).gte('period', p1).lte('period', p12)),
+      gmRange(c.id, 'period,sales,purchases,gstr2b,gstr1,gstr3b,summary,reco', q => q.gte('period', p1).lte('period', p12)),
       safe(sb.from('gst_year_data').select('period,data,fetched_at').eq('client_id', c.id).in('period', [...M, `FY${fyL(fs)}`, `EWB${fyL(fs)}`])),
       safe(sb.from('gst_portal_pulls').select('period,kind,data,pulled_at').eq('client_id', c.id).gte('period', p1).lte('period', p12)),
       safe(sb.from('tasks').select('return_name,period,status,arn,filed_on').eq('client_id', c.id).limit(2000)),
@@ -4290,6 +4290,33 @@ async function renderTelegram(box) {
    ===================================================================== */
 const P4 = () => 'invoice_prefix' in settings;
 const safe = q => Promise.resolve(q).catch(e => ({ error: e }));           // update-phase4.sql has been run
+/* v122: data saver for gst_months (Supabase egress). Big months (sales / purchases / 2B JSON) are kept in the browser.
+   Each load first asks only for period + updated_at (a few bytes); a month is downloaded again only if it changed. */
+const GMC = new Map();
+const gmcKey = (cols, cid, period) => cols + '|' + cid + '|' + period;
+function gmcPut(cols, r) {
+  if (!r || !r.client_id || !r.period || !r.updated_at) return;
+  const k = gmcKey(cols, r.client_id, r.period); GMC.delete(k); GMC.set(k, JSON.parse(JSON.stringify(r)));
+  while (GMC.size > 40) GMC.delete(GMC.keys().next().value);
+}
+const gmcCopy = r => r ? JSON.parse(JSON.stringify(r)) : r;
+// filter(q) adds the period filters / order / limit; cols = '*' or a column list
+async function gmRange(cid, cols, filter) {
+  const st = await safe(filter(sb.from('gst_months').select('period,updated_at').eq('client_id', cid)));
+  if (st.error) return { data: null, error: st.error };
+  const list = st.data || [];
+  const need = list.filter(x => { const h = GMC.get(gmcKey(cols, cid, x.period)); return !h || h.updated_at !== x.updated_at; }).map(x => x.period);
+  if (need.length) {
+    const f = await safe(sb.from('gst_months').select(cols === '*' ? '*' : cols + ',client_id,period,updated_at').eq('client_id', cid).in('period', need));
+    if (f.error) return { data: null, error: f.error };
+    (f.data || []).forEach(r => gmcPut(cols, r));
+  }
+  return { data: list.map(x => gmcCopy(GMC.get(gmcKey(cols, cid, x.period)))).filter(Boolean), error: null };
+}
+async function gmOne(cid, period, cols = '*') {
+  const r = await gmRange(cid, cols, q => q.eq('period', period));
+  return r.error ? r : { data: (r.data || [])[0] || null, error: null };
+}
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const num = v => { const x = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return isFinite(x) ? x : 0; };
 function amountWords(n) {
@@ -6773,7 +6800,7 @@ VIEWS.gst = async v => {
   const c = clientById(grClient), period = grMonth + '-01';
   const meth = () => c.itc_method || 'books_2b', gsum = m => GR.summarise(m, { method: meth(), match: c.reco_match });
   loadClientRules(grClient).catch(() => {});
-  const r = await safe(sb.from('gst_months').select('*').eq('client_id', grClient).eq('period', period).maybeSingle());
+  const r = await gmOne(grClient, period);
   if (r.error) { body.innerHTML = '<div class="card"><p class="note">GST review is not set up yet — run <b>update-gst-review.sql</b> in Supabase.</p></div>'; return; }
   { const la = $('#grLoadedAt', v); if (la) la.textContent = 'Updated ' + new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }); }
   let row = r.data || { client_id: grClient, period, status: 'Draft' }, recoHist = null, revs = await REV.load(c, period).catch(() => ({ gstr1: null, gstr3b: null }));
@@ -6795,8 +6822,8 @@ VIEWS.gst = async v => {
     const sm = gsum(next);
     const st2 = recoHist ? itcState(sm, next) : null, d3s = draft3b(next, sm, c, st2 && st2.ready ? st2.cl.claim : null);
     patch.summary = { ...sm.trend, sales_n: sm.counts.sales, b2b_n: sm.counts.b2b, cash_draft: d3s.cashTotal, cash: { ...d3s.cashNeed }, cash_total: next.gstr3b && next.gstr3b.cash ? sm.trend.cash : d3s.cashTotal, deposit: d3s.depositTotal, at: new Date().toISOString(), t3b: t3bOf(d3s), ...(d3s.r42 ? { r42: R42.snap(d3s.r42) } : {}) };
-    const { data } = await must(sb.from('gst_months').upsert({ client_id: grClient, period, ...patch }, { onConflict: 'client_id,period' }).select().single());
-    row = data || { ...next, ...patch };
+    const { data } = await must(sb.from('gst_months').upsert({ client_id: grClient, period, ...patch }, { onConflict: 'client_id,period' }).select('id,client_id,period,status,verified_by,verified_at,updated_at,updated_by').single());
+    row = { ...next, ...patch, ...(data || {}) }; gmcPut('*', row);   // v122: only small columns come back — the rest is what we just sent
     if (before && Object.keys(before).length) pushUndo(before, patch);
     const HIT = { gstr1: ['sales', 'g1'], gstr3b: ['sales', 'purchases', 'gstr2b', 'g1'] }, back = [];
     for (const k of REV.KINDS) {
@@ -6832,7 +6859,7 @@ VIEWS.gst = async v => {
   const FIRST = { s1: 'g1', s2: 'recon', s3: 'draft', s4: 'checks' };
   async function loadHist() {
     const from = new Date(period + 'T00:00:00'); from.setMonth(from.getMonth() - 18);
-    const r = await safe(sb.from('gst_months').select('period,purchases,gstr2b,reco,status').eq('client_id', grClient).gte('period', iso(from)).lt('period', period).order('period'));
+    const r = await gmRange(grClient, 'period,purchases,gstr2b,reco,status', q => q.gte('period', iso(from)).lt('period', period).order('period'));
     recoHist = r.error ? [] : (r.data || []);
   }
   // everything the ITC step needs, worked out once per render
@@ -7096,7 +7123,7 @@ VIEWS.gst = async v => {
         const txt = act === 'changes' ? prompt(`Changes needed in ${K.label} (the team sees this):`, '') : null; if (act === 'changes' && !txt) return;
         const { error } = await safe(sb.rpc('review_decide_staff', { p_client: c.id, p_period: period, p_kind: kind, p_decision: act, p_remarks: txt }));
         if (error) throw new Error(/review_decide_staff/.test(error.message || '') ? 'Run update-session19.sql in Supabase first' : friendly(error));
-        const gm = await safe(sb.from('gst_months').select('*').eq('client_id', c.id).eq('period', period).maybeSingle()); if (gm.data) row = gm.data;
+        const gm = await gmOne(c.id, period); if (gm.data) row = gm.data;
         toast(act === 'approve' ? `${K.label} approved — ready to file` : 'Changes sent to the team');
       }
       if (act === 'client') {
@@ -8203,7 +8230,7 @@ VIEWS.gstin = async v => {
     addList([...new Set([...L, ...raw])], 'the pasted text'); $('#gcIn', v).value = ''; };
   $('#gcCl', v).onclick = () => addList(clients.filter(c => c.active !== false && c.gstin).map(c => c.gstin), 'clients');
   $('#gcSupC', v).onchange = async e => { const cid = e.target.value; if (!cid) return;
-    const r = await safe(sb.from('gst_months').select('gstr2b,purchases').eq('client_id', cid).order('period', { ascending: false }).limit(6));
+    const r = await gmRange(cid, 'gstr2b,purchases', q => q.order('period', { ascending: false }).limit(6));
     const L = new Set(); (r.data || []).forEach(m => [m.gstr2b, m.purchases].forEach(x => ((x && x.rows) || []).forEach(row => { const g = String(row.g || row.gstin || row.ctin || '').toUpperCase(); if (g.length === 15) L.add(g); })));
     addList([...L], 'suppliers of ' + (clients.find(c => c.id === cid) || {}).name + ' (last 6 months)'); e.target.value = ''; };
   $('#gcClr', v).onclick = () => { gcList = []; msg(''); draw(); };
@@ -9423,7 +9450,7 @@ async function downloadGstWorkings(c, period) {
   const [XP, tpl, gm, nt, tk] = await Promise.all([
     loadXlsxPopulate(),
     fetch('gst-workings-master.xlsx', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('Master template not found on the site'); return r.arrayBuffer(); }),
-    must(sb.from('gst_months').select('*').eq('client_id', c.id).gte('period', `${fyStart}-04-01`).lte('period', `${fyStart + 1}-03-01`).order('period')),
+    must(gmRange(c.id, '*', q => q.gte('period', `${fyStart}-04-01`).lte('period', `${fyStart + 1}-03-01`).order('period'))),
     safe(sb.from('notices').select('*').eq('client_id', c.id).order('notice_date')),
     safe(sb.from('tasks').select('return_name,period,status,filed_on,arn').eq('client_id', c.id).ilike('return_name', 'GSTR-1%').limit(500))
   ]);
@@ -9576,7 +9603,7 @@ const REV = (() => {
   async function excel(c, period) {
     const y = +period.slice(0, 4), m = +period.slice(5, 7), fyStart = m >= 4 ? y : y - 1, fy = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
     const [XP, tpl, gm] = await Promise.all([loadXlsxPopulate(), fetch('gst-workings-master.xlsx', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('Master template not found on the site'); return r.arrayBuffer(); }),
-      must(sb.from('gst_months').select('*').eq('client_id', c.id).gte('period', `${fyStart}-04-01`).lte('period', `${fyStart + 1}-03-01`).order('period'))]);
+      must(gmRange(c.id, '*', q => q.gte('period', `${fyStart}-04-01`).lte('period', `${fyStart + 1}-03-01`).order('period')))]);
     const months = (gm.data || []).map(r => ({ period: r.period, g1: r.g1, sales: r.sales, gstr1: r.gstr1, purchases: r.purchases, gstr2b: r.gstr2b, gstr3b: r.gstr3b, reco: r.reco, status: r.status, summary: r.summary }));
     const sel = (gm.data || []).find(r => r.period === period);
     const out = await fillGstWorkings(XP, new Uint8Array(tpl), { client: { name: c.name, gstin: c.gstin, trade: c.trade_name || '' }, cc: c.cc || null, fy, month: GW_MONTHS[(m + 8) % 12], months, notices: [], g1tasks: [],
@@ -9675,7 +9702,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v121';
+const APP_VER = 'jlr-shell-v122';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -9698,7 +9725,7 @@ async function autoSendAfterAck(task, file) {
     const c = clientById(task.client_id); const month = periodToMonth(task.period); if (!c || !month) return;
     const period = month + '-01', rev = (await REV.load(c, period))[kind];
     if (!rev || !['approved', 'sent_client'].includes(rev.state)) { toast(`Not sent to ${c.name} automatically — ${REV.KIND[kind].label} ${mLabelOf(period)} is not approved by the senior yet.`, true); return; }
-    const gm = await safe(sb.from('gst_months').select('*').eq('client_id', c.id).eq('period', period).maybeSingle()); if (!gm.data) return;
+    const gm = await gmOne(c.id, period); if (!gm.data) return;
     const row = gm.data, sm = GR.summarise(row, { method: c.itc_method, match: c.reco_match }), D3 = draft3b(row, sm, c);
     const r = await REV.toClient({ kind, c, period, row, sm, st: null, D3, rev, only: file ? { file } : null, auto: true });
     toast(`${r.what} acknowledgement and workings queued to ${c.name} (${r.to})`);
@@ -10413,7 +10440,7 @@ async function buildClientReport(c, ym) {
   const [tk, ti, gm, rn] = await Promise.all([
     must(sb.from('tasks').select('*').eq('client_id', c.id).limit(3000)),
     safe(sb.from('tax_intimations').select('*').eq('client_id', c.id).limit(500)),
-    safe(sb.from('gst_months').select('*').eq('client_id', c.id).eq('period', start).maybeSingle()),
+    gmOne(c.id, start),
     safe(sb.from('renewals').select('kind,holder,ref_no,expires_on,status').eq('client_id', c.id).limit(200))
   ]);
   const tasks = tk.data || [];
