@@ -84,6 +84,7 @@ const ACC_GROUPS = [
   ['MCA', [['work-mca', 'MCA / ROC work', 'staff'], ['mca', 'Companies & LLPs', 'staff']]],
   ['Notices', [['notices', 'All notices', 'staff'], ['notices-gst', 'GST notices', 'staff'], ['notices-tds', 'TDS notices', 'staff'], ['notices-mca', 'MCA notices', 'staff']]],
   ['Tools', [['bank', 'Bank statements', 'staff'], ['acks', 'Filing acknowledgements', 'staff'], ['calc', 'Late fee calculator', 'staff'], ['checklists', 'Checklists', 'staff'], ['updates', 'Law updates', 'staff']]],
+  ['Accounting', [['books', 'Bookkeeping (Tally / Zoho)', 'staff']]],
   ['Clients', [['clients.all', 'All clients (unticked: only their own clients — default staff or work / notice given to them)', 'manager', 'grant'], ['clients', 'Clients list', 'manager', 'grant'], ['clients.edit', 'Add / edit / import clients', 'manager', 'grant', 'clients'], ['docs', 'Documents for the month', 'staff'],
     ['onboarding', 'Onboarding', 'staff'], ['renewals', 'Renewals (DSC, LUT…)', 'staff'], ['inbox', 'Client mail', 'staff'], ['clientreport', 'Monthly client reports', 'staff']]],
   ['Payments & billing', [['taxpay', 'Tax payment intimation', 'staff'], ['billing', 'Billing & fees', 'manager']]],
@@ -754,6 +755,7 @@ const NI = {   // menu icons (stroke SVG paths)
   clients: '<circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20a6.5 6.5 0 0 1 13 0M17 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6 6 0 0 0-4-5.6"></path>',
   onboarding: '<path d="M9 11l3 3 8-8M20 12v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10"></path>',
   renewals: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"></path>',
+  books: '<path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"></path><path d="M4 17a3 3 0 0 1 3-3h12M8 8h7M8 11h5"></path>',
   inbox: '<path d="M3 5h18v14H3zM3 7l9 6 9-6"></path>',
   clientreport: '<path d="M14 3H5v18h14V8zM14 3v5h5M8 13h8M8 17h5"></path>',
   taxpay: '<path d="M2 6h20v13H2zM2 10h20M6 15h4"></path>',
@@ -775,6 +777,7 @@ function navGroups() {
     ['MCA', [['work-mca', isManager() ? 'MCA / ROC work' : 'My MCA work', 'mca'], ['mca', 'Companies & LLPs', 'companies']]],
     !settings.notices_off && ['Notices', [['notices', 'All notices', 'notices'], ['notices-gst', 'GST notices', 'notices'], ['notices-tds', 'TDS notices', 'notices'], ['notices-mca', 'MCA notices', 'notices']]],
     ['Tools', [['bank', 'Bank statements', 'bank'], ['acks', 'Filing acknowledgements'], ['calc', 'Late fee calculator'], ['checklists', 'Checklists'], ['updates', 'Law updates']]],
+    ['Accounting', [['books', 'Bookkeeping', 'books']]],
     ['Clients', [['clients', 'Clients'], ['docs', 'Documents for the month'], ['onboarding', 'Onboarding'], ['renewals', 'Renewals (DSC, LUT…)'], ['inbox', 'Client mail'], ['clientreport', 'Monthly client reports']]],
     ['Payments & billing', [['taxpay', 'Tax payment intimation'], ['billing', 'Billing & fees']]],
     ['Office', [['health', 'Client health'], ['workload', 'Team workload'], P4() && ['profit', 'Fees & profitability'], ['reports', 'Reports'], ['activity', 'Activity log']]],
@@ -2341,7 +2344,7 @@ const YR = (() => {
       };
       $$('[data-ewbget]', body).forEach(b => b.onclick = () => {
         if (!gfAddon()) return toast('The JLR add-on is not seen in this Chrome — install it from Settings → GST automation', true);
-        if (String(gfAddon()).localeCompare('2.6.0', undefined, { numeric: true }) < 0) return toast('E-way bills need the next add-on update (2.6.0) — it is made after we check the e-way bill portal with a client login', true);
+        if (String(gfAddon()).localeCompare('2.7.0', undefined, { numeric: true }) < 0) return toast('E-way bills need the next add-on update (2.7.0) — it is made after we check the e-way bill portal with a client login', true);
         window.postMessage({ __jlrq: 'ewb', items: [{ gstin: c.gstin.toUpperCase(), fy: fyL(fs) }] }, location.origin);
         toast(`Asked the add-on for FY ${fyL(fs)} e-way bills — log in to ${c.name} on ewaybillgst.gov.in`);
       });
@@ -9702,7 +9705,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v122';
+const APP_VER = 'jlr-shell-v123';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -9801,6 +9804,433 @@ function rnKind(s) {
   return String(s).trim();
 }
 let rnf = { win: 'due', kind: '', staff: '', q: '' };
+/* ---------- v123: Bookkeeping (Tally Prime / Zoho Books) ----------
+   TALLY talks to Tally Prime on this computer through the JLR add-on (2.6.0+): the page sends Tally XML, the add-on posts it to
+   http://localhost:<port> and hands back Tally's answer. Nothing is sent to Tally unless a person clicks a button. */
+const TALLY = (() => {
+  let seq = 0; const wait = new Map();
+  window.addEventListener('message', e => { if (e.source !== window || !e.data || e.data.__jlrr !== 'tally') return; const w = wait.get(e.data.id); if (w) { wait.delete(e.data.id); w(e.data); } });
+  const ver = () => document.documentElement.dataset.jlrAddon || '';
+  const ready = () => !!ver() && ver().localeCompare('2.6.0', undefined, { numeric: true }) >= 0;
+  const port = () => { try { return +(localStorage.getItem('jlr_tally_port') || 9000) || 9000; } catch { return 9000; } };
+  const setPort = p => { try { localStorage.setItem('jlr_tally_port', String(+p || 9000)); } catch { /* ignore */ } };
+  function call(xml, timeout = 130000) {
+    if (!ready()) return Promise.reject(new Error(ver() ? 'Update the JLR add-on to 2.6.0 to connect to Tally (Settings → GST automation)' : 'The JLR add-on is not in this Chrome — install it from Settings → GST automation'));
+    const id = `t${++seq}_${Date.now()}`;
+    return new Promise((res, rej) => {
+      const tm = setTimeout(() => { wait.delete(id); rej(new Error('Tally did not answer in time')); }, timeout);
+      wait.set(id, r => { clearTimeout(tm); r.ok ? res(r.text) : rej(new Error(r.error || 'Tally error')); });
+      window.postMessage({ __jlrq: 'tally', id, port: port(), xml }, location.origin);
+    });
+  }
+  const xe = s => String(s ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  // Tally sometimes sends control characters as &#4; — XML parsers refuse them
+  const clean = t => String(t || '').replace(/&#(x[0-9a-f]+|\d+);/gi, (m, n) => { const c = n[0].toLowerCase() === 'x' ? parseInt(n.slice(1), 16) : +n; return c < 32 && ![9, 10, 13].includes(c) ? '' : m; })
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+  function parse(t) {
+    const d = new DOMParser().parseFromString(clean(t), 'text/xml');
+    if (d.getElementsByTagName('parsererror').length) throw new Error('Tally sent an answer that could not be read');
+    const le = d.getElementsByTagName('LINEERROR')[0]; if (le) throw new Error('Tally: ' + le.textContent.trim());
+    return d;
+  }
+  const kids = (d, tag) => [...d.getElementsByTagName(tag)];
+  const val = (el, tag) => { for (const c of el.children) if (c.tagName.toUpperCase() === tag) return c.textContent.trim(); return ''; };
+  const nm = el => (el.getAttribute('NAME') || val(el, 'NAME') || '').trim();
+  const num = s => { const v = parseFloat(String(s || '').replace(/,/g, '')); return isNaN(v) ? 0 : v; };
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const dt = s => { s = String(s || '').trim(); let m = /^(\d{4})(\d{2})(\d{2})$/.exec(s); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    m = /^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/.exec(s); if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${String(MON[m[2].toLowerCase()]).padStart(2, '0')}-${m[1].padStart(2, '0')}`; } return ''; };
+  const ymd = d => String(d || '').replace(/-/g, '');
+  const coll = (id, type, fetch, { company, from, to, filter } = {}) => `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>${company ? `<SVCURRENTCOMPANY>${xe(company)}</SVCURRENTCOMPANY>` : ''}${from ? `<SVFROMDATE TYPE="Date">${ymd(from)}</SVFROMDATE>` : ''}${to ? `<SVTODATE TYPE="Date">${ymd(to)}</SVTODATE>` : ''}</STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>${type}</TYPE><FETCH>${fetch}</FETCH>${filter ? `<FILTERS>${id}F</FILTERS>` : ''}</COLLECTION>${filter ? `<SYSTEM TYPE="Formulae" NAME="${id}F">${filter}</SYSTEM>` : ''}</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+
+  // companies open in Tally right now
+  async function companies() {
+    let d; try { d = parse(await call(coll('JLRCompanies', 'Company', 'Name, StartingFrom, BooksFrom'), 30000)); }
+    catch (e) { if (/not answering|add-on|too long|in time/i.test(e.message)) throw e;
+      d = parse(await call('<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>List of Companies</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES></DESC></BODY></ENVELOPE>', 30000)); }
+    const seen = new Set();
+    return kids(d, 'COMPANY').map(c => ({ name: nm(c), from: dt(val(c, 'STARTINGFROM') || val(c, 'BOOKSFROM')) })).filter(c => c.name && !seen.has(c.name) && seen.add(c.name));
+  }
+  // nearest reserved group decides what a ledger is
+  const KINDS = [['Cash-in-Hand', 'cash'], ['Bank Accounts', 'bank'], ['Bank OD A/c', 'od'], ['Bank OCC A/c', 'od'], ['Sundry Debtors', 'debtors'], ['Sundry Creditors', 'creditors'],
+    ['Sales Accounts', 'sales'], ['Purchase Accounts', 'purchases'], ['Direct Expenses', 'dexp'], ['Indirect Expenses', 'iexp'], ['Direct Incomes', 'dinc'], ['Indirect Incomes', 'iinc'],
+    ['Duties & Taxes', 'taxes'], ['Suspense A/c', 'suspense'], ['Capital Account', 'capital'], ['Reserves & Surplus', 'capital'], ['Loans (Liability)', 'loans'], ['Secured Loans', 'loans'],
+    ['Unsecured Loans', 'loans'], ['Loans & Advances (Asset)', 'advances'], ['Fixed Assets', 'fixed'], ['Investments', 'invest'], ['Stock-in-Hand', 'stock'], ['Deposits (Asset)', 'advances'],
+    ['Provisions', 'curliab'], ['Current Liabilities', 'curliab'], ['Current Assets', 'curassets'], ['Branch / Divisions', 'other'], ['Misc. Expenses (ASSET)', 'other']];
+  const KIND = new Map(KINDS.map(([g, k]) => [g.toLowerCase(), k]));
+  const BASE = ['Sales', 'Purchase', 'Payment', 'Receipt', 'Contra', 'Journal', 'Credit Note', 'Debit Note'];
+  function kindOf(group, parents) { let g = group, n = 0; while (g && n++ < 30) { const k = KIND.get(g.toLowerCase()); if (k) return k; g = parents.get(g); } return 'other'; }
+  function baseOf(vt, parents) { let t = vt, n = 0; while (t && n++ < 20) { const b = BASE.find(x => x.toLowerCase() === t.toLowerCase()); if (b) return b; const p = parents.get(t); if (!p || p === t) break; t = p; } return 'Other'; }
+  const normInv = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+/, '');
+
+  // everything the Bookkeeping page needs from one company for one financial year
+  async function sync(company, fs) {
+    const from = `${fs}-04-01`, fyEnd = `${fs + 1}-03-31`, td = iso(new Date()), to = td < fyEnd ? td : fyEnd, o = { company, from, to };
+    const vt = parse(await call(coll('JLRVchTypes', 'VoucherType', 'Name, Parent', o), 60000)), vtp = new Map(kids(vt, 'VOUCHERTYPE').map(x => [nm(x), val(x, 'PARENT')]));
+    const gr = parse(await call(coll('JLRGroups', 'Group', 'Name, Parent', o), 60000)), grp = new Map(kids(gr, 'GROUP').map(x => [nm(x), val(x, 'PARENT')]));
+    const lg = parse(await call(coll('JLRLedgers', 'Ledger', 'Name, Parent, ClosingBalance, PartyGSTIN', o)));
+    const ledgers = kids(lg, 'LEDGER').map(x => { const parent = val(x, 'PARENT'); return { n: nm(x), g: parent, k: kindOf(parent, grp), b: -num(val(x, 'CLOSINGBALANCE')), gstin: val(x, 'PARTYGSTIN').toUpperCase() }; }).filter(x => x.n);
+    const VF = 'Date, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, PartyGSTIN, IsCancelled, IsOptional';
+    let vx; try { vx = parse(await call(coll('JLRVouchers', 'Voucher', VF, { ...o, filter: '$Date >= ##SVFromDate AND $Date <= ##SVToDate' }))); }
+    catch (e) { if (/not answering|add-on|too long|in time/i.test(e.message)) throw e; vx = parse(await call(coll('JLRVouchers', 'Voucher', VF, o))); }
+    const counts = {}, refs = { p: [], s: [] }; let till = '';
+    kids(vx, 'VOUCHER').forEach(v => {
+      if (/^yes$/i.test(val(v, 'ISCANCELLED')) || /^yes$/i.test(val(v, 'ISOPTIONAL'))) return;
+      const d = dt(val(v, 'DATE')); if (!d || d < from || d > fyEnd) return;
+      const b = baseOf(val(v, 'VOUCHERTYPENAME') || v.getAttribute('VCHTYPE') || '', vtp), ym = d.slice(0, 7);
+      const c = counts[ym] || (counts[ym] = {}); c[b] = (c[b] || 0) + 1; if (['Payment', 'Receipt', 'Contra'].includes(b)) c.bank = (c.bank || 0) + 1;
+      if (d > till) till = d;
+      if (b === 'Purchase' || b === 'Debit Note') refs.p.push([val(v, 'PARTYGSTIN').toUpperCase(), normInv(val(v, 'REFERENCE') || val(v, 'VOUCHERNUMBER')), d, val(v, 'PARTYLEDGERNAME')]);
+      if (b === 'Sales' || b === 'Credit Note') refs.s.push(normInv(val(v, 'VOUCHERNUMBER')), normInv(val(v, 'REFERENCE')));
+    });
+    refs.s = [...new Set(refs.s.filter(Boolean))];
+    const tb = {}; ledgers.forEach(l => { tb[l.k] = Math.round(((tb[l.k] || 0) + l.b) * 100) / 100; });
+    return { at: new Date().toISOString(), company, from: 'tally', to, till: till || null, counts, tb,
+      ledgers: ledgers.filter(l => l.b || ['creditors', 'purchases', 'taxes', 'bank', 'cash'].includes(l.k)).map(l => [l.n, l.g, l.k, Math.round(l.b * 100) / 100, l.gstin]), refs };
+  }
+
+  // purchase vouchers for bills in GSTR-2B that are not in the books. bills: [{party, gstin, newParty, no, d, t, ig, cg, sg, cs, led}]; L: tax ledgers
+  function purchaseXml(company, bills, L, vtype = 'Purchase') {
+    const f = n => (Math.round(n * 100) / 100).toFixed(2), env = (rep, body) => `<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>${rep}</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>${xe(company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA>${body}</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
+    const newL = [...new Map(bills.filter(b => b.newParty).map(b => [b.party, b])).values()];
+    const masters = newL.length ? env('All Masters', newL.map(b => `<TALLYMESSAGE xmlns:UDF="TallyUDF"><LEDGER NAME="${xe(b.party)}" ACTION="Create"><NAME.LIST><NAME>${xe(b.party)}</NAME></NAME.LIST><PARENT>Sundry Creditors</PARENT><ISBILLWISEON>Yes</ISBILLWISEON>${b.gstin ? `<PARTYGSTIN>${xe(b.gstin)}</PARTYGSTIN><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>` : ''}</LEDGER></TALLYMESSAGE>`).join('')) : '';
+    const le = (n, a, dr) => a ? `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${xe(n)}</LEDGERNAME><ISDEEMEDPOSITIVE>${dr ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${dr ? '-' : ''}${f(a)}</AMOUNT></ALLLEDGERENTRIES.LIST>` : '';
+    const vch = env('Vouchers', bills.map(b => { const tot = (+b.t || 0) + (+b.ig || 0) + (+b.cg || 0) + (+b.sg || 0) + (+b.cs || 0), d = ymd(b.d);
+      return `<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="${xe(vtype)}" ACTION="Create" OBJVIEW="Accounting Voucher View"><DATE>${d}</DATE><EFFECTIVEDATE>${d}</EFFECTIVEDATE><VOUCHERTYPENAME>${xe(vtype)}</VOUCHERTYPENAME><REFERENCE>${xe(b.no)}</REFERENCE><REFERENCEDATE>${d}</REFERENCEDATE><PARTYLEDGERNAME>${xe(b.party)}</PARTYLEDGERNAME>${b.gstin ? `<PARTYGSTIN>${xe(b.gstin)}</PARTYGSTIN>` : ''}<NARRATION>${xe(`Bill ${b.no} — from GSTR-2B · JLR tracker`)}</NARRATION><PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>`
+        + `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${xe(b.party)}</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>${f(tot)}</AMOUNT><BILLALLOCATIONS.LIST><NAME>${xe(b.no)}</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>${f(tot)}</AMOUNT></BILLALLOCATIONS.LIST></ALLLEDGERENTRIES.LIST>`
+        + le(b.led, +b.t, 1) + le(L.ig, +b.ig, 1) + le(L.cg, +b.cg, 1) + le(L.sg, +b.sg, 1) + le(L.cs, +b.cs, 1) + '</VOUCHER></TALLYMESSAGE>'; }).join(''));
+    return { masters, vch };
+  }
+  function result(t) { const d = parse(t), g = tag => num((d.getElementsByTagName(tag)[0] || {}).textContent);
+    return { created: g('CREATED'), altered: g('ALTERED'), errors: g('ERRORS'), exceptions: g('EXCEPTIONS') }; }
+  async function pushPurchases(company, bills, L, vtype) {
+    const { masters, vch } = purchaseXml(company, bills, L, vtype);
+    if (masters) { const m = result(await call(masters)); if (m.errors) throw new Error(`Tally did not create ${m.errors} supplier ledger${m.errors > 1 ? 's' : ''}`); }
+    return result(await call(vch));
+  }
+  return { ready, ver, port, setPort, call, parse, companies, sync, purchaseXml, pushPurchases, result, normInv, kindOf, baseOf, dt, clean };
+})();
+
+const BK = (() => {
+  const fmtDateTime = x => { const d = new Date(x); return isNaN(d) ? '—' : `${fmtDate(iso(d))}, ${d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`; };
+  const MS = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar'];
+  const MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const fyNow = () => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; };
+  const fyMonths = fs => Array.from({ length: 12 }, (_, i) => { const m = i + 4, y = m > 12 ? fs + 1 : fs; return `${y}-${String(m > 12 ? m - 12 : m).padStart(2, '0')}`; });
+  const monthName = ym => `${MN[+ym.slice(5) - 1]} ${ym.slice(0, 4)}`;
+  const lastDay = ym => { const [y, m] = ym.split('-').map(Number); return iso(new Date(y, m, 0)); };
+  const prevYm = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso(d).slice(0, 7); };
+  const curYm = () => iso(new Date()).slice(0, 7);
+  const DOCS = ['Bank statement', 'Sales bills', 'Purchase bills', 'Expense bills', 'Cash book', 'Salary sheet', 'Credit / debit notes'];
+  const CHECKS = [['bank', 'Bank entries', c => c.bank], ['sales', 'Sales', c => (c.Sales || 0) + (c['Credit Note'] || 0)], ['purchases', 'Purchases', c => (c.Purchase || 0) + (c['Debit Note'] || 0)],
+    ['expenses', 'Expenses', () => 0], ['journals', 'Journals', c => c.Journal], ['brs', 'Bank reconciliation', () => 0]];
+  const ST = { y: ['ok', '✓', 'Done'], p: ['open', '½', 'In progress'], n: ['none', '—', 'Not done'], na: ['na', '·', 'Not needed'] };
+  const NEXT = { n: 'p', p: 'y', y: 'na', na: 'n' };
+  const money = v => '₹' + Math.round(Math.abs(+v || 0)).toLocaleString('en-IN');
+  const S = { fs: fyNow(), staff: '', q: '', sel: null, ym: null, rows: [], months: new Map(), miss: false, full: new Map(), gst: new Map() };
+
+  async function load() {
+    const M = fyMonths(S.fs);
+    const [a, b] = await Promise.all([
+      safe(sb.from('books_clients').select('client_id,software,company,staff,close_day,docs,books_till,active,at:sync->>at').eq('active', true)),
+      safe(sb.from('books_months').select('id,client_id,ym,checks,docs_pending,reminded_at,closed_at,closed_by,note').in('ym', M).limit(5000))]);
+    S.miss = !!(a.error && /books_clients|relation|does not exist|schema cache/i.test(a.error.message || ''));
+    S.rows = (a.data || []).filter(r => clientById(r.client_id)).sort((x, y) => clientName(x.client_id).localeCompare(clientName(y.client_id)));
+    S.months = new Map((b.data || []).map(m => [`${m.client_id}|${m.ym}`, m]));
+    // counts per month (small) — the trial balance / ledgers are read only when a client is opened
+    const ids = S.rows.filter(r => r.at).map(r => r.client_id);
+    S.counts = new Map();
+    if (ids.length) { const c = await safe(sb.from('books_clients').select('client_id,counts:sync->counts').in('client_id', ids)); (c.data || []).forEach(x => S.counts.set(x.client_id, x.counts || {})); }
+  }
+  const staffOf = r => r.staff || (clientById(r.client_id) || {}).default_staff || null;
+  const mrow = (cid, ym) => S.months.get(`${cid}|${ym}`) || null;
+  function mstate(r, ym) {
+    const m = mrow(r.client_id, ym), c = (S.counts.get(r.client_id) || {})[ym] || {};
+    if (ym > curYm()) return 'x';
+    if (m && m.closed_at) return 'y';
+    if (m && (m.docs_pending || []).length) return 'd';
+    if ((m && Object.values(m.checks || {}).some(v => v === 'y' || v === 'p')) || Object.keys(c).length || (r.books_till && r.books_till >= `${ym}-01`)) return 'p';
+    return 'n';
+  }
+  function behind(r) {
+    const want = prevYm(); if (!r.books_till) return { n: 99, txt: 'Not started', cls: 'bk-r' };
+    const t = r.books_till.slice(0, 7), full = r.books_till >= lastDay(t) ? t : (() => { const d = new Date(`${t}-01`); d.setMonth(d.getMonth() - 1); return iso(d).slice(0, 7); })();
+    const n = Math.max(0, (+want.slice(0, 4) - +full.slice(0, 4)) * 12 + (+want.slice(5) - +full.slice(5)));
+    return n === 0 ? { n, txt: 'Up to date', cls: 'rp-ok' } : { n, txt: `${n} month${n > 1 ? 's' : ''} behind`, cls: n === 1 ? 'rp-wn' : 'bk-r' };
+  }
+  const chip = (s, attrs = '') => { const m = { y: ['ok', '✓'], p: ['open', '½'], d: ['nopdf', '!'], n: ['none', '—'], x: ['na', '·'] }[s]; return `<span class="gfy-c ${m[0]}" ${attrs}>${m[1]}</span>`; };
+  const swPill = s => `<span class="pill ${s === 'zoho' ? 'bk-z' : s === 'tally' ? 'bk-t' : 'rp-no'}">${s === 'zoho' ? 'Zoho Books' : s === 'tally' ? 'Tally Prime' : 'Other'}</span>`;
+  const pend = r => { const out = []; fyMonths(S.fs).forEach(ym => { const m = mrow(r.client_id, ym); if (m && !m.closed_at && (m.docs_pending || []).length) out.push([ym, m.docs_pending]); }); return out; };
+
+  async function view(v) {
+    await load();
+    if (S.miss) { v.innerHTML = `<div class="page-head"><h2>Bookkeeping</h2></div><div class="card"><p>Run <b>update-bookkeeping-v123.sql</b> in Supabase (SQL Editor) once, then reload this page.</p></div>`; return; }
+    const vis = S.rows.filter(r => (!S.staff || staffOf(r) === S.staff) && (!S.q || (clientName(r.client_id) + ' ' + (r.company || '')).toLowerCase().includes(S.q.toLowerCase())));
+    const B = S.rows.map(behind), up = B.filter(b => b.n === 0).length, one = B.filter(b => b.n === 1).length, two = B.filter(b => b.n > 1).length, wd = S.rows.filter(r => pend(r).length).length;
+    const fys = []; for (let y = fyNow(); y >= fyNow() - 3; y--) fys.push(y);
+    const M = fyMonths(S.fs), staffIds = [...new Set(S.rows.map(staffOf).filter(Boolean))];
+    if (!S.sel || !S.rows.some(r => r.client_id === S.sel)) S.sel = (vis[0] || S.rows[0] || {}).client_id || null;
+    if (!S.ym || !M.includes(S.ym)) S.ym = M.includes(prevYm()) ? prevYm() : M[0];
+    v.innerHTML = `<div class="page-head"><h2>Bookkeeping</h2><span class="muted">Where each client's books stand — Tally Prime and Zoho Books</span><span class="spacer"></span>
+        ${isManager() || can('clients.edit') ? '<button class="btn primary" id="bkAdd">+ Add client</button>' : ''}</div>
+      <div class="stats"><div class="stat green"><span class="n">${up}</span><span class="l">Up to date (${MS[(+prevYm().slice(5) + 8) % 12]})</span></div><div class="stat amber"><span class="n">${one}</span><span class="l">1 month behind</span></div>
+        <div class="stat red"><span class="n">${two}</span><span class="l">2+ months behind</span></div><div class="stat blue"><span class="n">${wd}</span><span class="l">Waiting for client documents</span></div></div>
+      <div class="toolbar"><label class="small muted">Financial year <select id="bkFy">${fys.map(y => `<option value="${y}" ${y === S.fs ? 'selected' : ''}>FY ${y}-${String(y + 1).slice(2)}</option>`).join('')}</select></label>
+        <label class="small muted">Staff <select id="bkSt"><option value="">All staff</option>${staffIds.map(id => `<option value="${id}" ${id === S.staff ? 'selected' : ''}>${esc(profName(id) || '—')}</option>`).join('')}</select></label>
+        <input id="bkQ" placeholder="Search client" value="${esc(S.q)}" style="min-width:220px"><span class="spacer"></span>
+        <button class="btn" id="bkSyncAll" title="Reads every company that is open in Tally Prime on this computer">Sync all Tally companies open on this computer</button>
+        <button class="btn" id="bkPort" title="Tally connection on this computer">⚙ Tally</button></div>
+      <div class="card" style="padding:8px 10px">${S.rows.length ? `<div class="table-wrap"><table class="bk-t2"><thead><tr><th>Client</th><th>Staff</th><th>Books updated till</th>${M.map((ym, i) => `<th class="small">${MS[i]}</th>`).join('')}<th>Documents pending</th><th>Last sync</th><th></th></tr></thead><tbody>
+        ${vis.map(r => { const b = behind(r), P = pend(r);
+          return `<tr class="${r.client_id === S.sel ? 'bk-sel' : ''}" data-cid="${r.client_id}"><td><a href="#" class="bk-cl" data-open="${r.client_id}"><b>${esc(clientName(r.client_id))}</b></a><div>${swPill(r.software)}</div></td><td class="small">${esc(profName(staffOf(r)) || '—')}</td>
+            <td class="small"><b>${r.books_till ? fmtDate(r.books_till) : '—'}</b><div><span class="pill ${b.cls}">${b.txt}</span></div></td>
+            ${M.map(ym => `<td>${chip(mstate(r, ym), `role="button" tabindex="0" data-m="${ym}" title="${esc(monthName(ym))} — open checklist" style="cursor:pointer"`)}</td>`).join('')}
+            <td class="small">${P.length ? `${P.map(([ym, d]) => `${esc(d.join(', '))} <span class="muted">${MS[M.indexOf(ym)]}</span>`).join('<br>')}<div><a href="#" data-rem="${r.client_id}">Remind on Telegram</a></div>` : '<span class="muted">—</span>'}</td>
+            <td class="small muted">${r.at ? fmtDateTime(r.at) : '—'}</td>
+            <td style="white-space:nowrap"><button class="btn sm" data-sync="${r.client_id}" ${r.software === 'tally' ? '' : 'disabled title="Zoho Books connection comes in the next update"'}>Sync</button> <button class="btn sm ghost" data-edit="${r.client_id}" title="Bookkeeping settings" aria-label="Settings">⚙</button></td></tr>`; }).join('')}
+        </tbody></table></div>
+        <div class="muted small" style="margin:6px 4px 2px">${chip('y')} month closed · ${chip('p')} in progress · ${chip('d')} waiting for client documents · ${chip('n')} not started · ${chip('x')} future · click a month to open its checklist</div>`
+        : '<div class="empty">No clients in Bookkeeping yet. Click <b>+ Add client</b> — choose Tally Prime or Zoho Books, and the Tally company name.</div>'}</div>
+      <div class="bk-row" id="bkDet"></div>`;
+    $('#bkFy', v).onchange = e => { S.fs = +e.target.value; S.ym = null; route(); };
+    $('#bkSt', v).onchange = e => { S.staff = e.target.value; route(); };
+    $('#bkQ', v).onchange = e => { S.q = e.target.value; route(); };
+    const add = $('#bkAdd', v); if (add) add.onclick = () => settingsDlg(null);
+    $('#bkPort', v).onclick = portDlg;
+    $('#bkSyncAll', v).onclick = e => syncAll(e.target);
+    $$('[data-edit]', v).forEach(b => b.onclick = () => settingsDlg(S.rows.find(r => r.client_id === b.dataset.edit)));
+    $$('[data-sync]', v).forEach(b => b.onclick = () => syncOne(S.rows.find(r => r.client_id === b.dataset.sync), b));
+    $$('[data-rem]', v).forEach(a => a.onclick = e => { e.preventDefault(); remind(S.rows.find(r => r.client_id === a.dataset.rem)); });
+    $$('[data-open]', v).forEach(a => a.onclick = e => { e.preventDefault(); S.sel = a.dataset.open; detail(v); mark(v); });
+    $$('[data-m]', v).forEach(el => { const go = () => { S.sel = el.closest('tr').dataset.cid; S.ym = el.dataset.m; detail(v); mark(v); $('#bkDet', v).scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+      el.onclick = go; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
+    mark(v); detail(v);
+  }
+  const mark = v => $$('tr[data-cid]', v).forEach(tr => { tr.classList.toggle('bk-sel', tr.dataset.cid === S.sel); $$('[data-m]', tr).forEach(c => c.classList.toggle('bk-on', tr.dataset.cid === S.sel && c.dataset.m === S.ym)); });
+
+  async function full(cid, force) {
+    if (!force && S.full.has(cid)) return S.full.get(cid);
+    const r = await safe(sb.from('books_clients').select('client_id,sync,refs').eq('client_id', cid).maybeSingle());
+    const x = r.data || {}; S.full.set(cid, x); return x;
+  }
+  async function saveMonth(r, ym, patch) {
+    const m = mrow(r.client_id, ym), rec = { client_id: r.client_id, ym, ...patch, updated_by: me.id };
+    const q = m ? sb.from('books_months').update(rec).eq('id', m.id).select('id,client_id,ym,checks,docs_pending,reminded_at,closed_at,closed_by,note').single()
+      : sb.from('books_months').insert(rec).select('id,client_id,ym,checks,docs_pending,reminded_at,closed_at,closed_by,note').single();
+    const res = await must(q); S.months.set(`${r.client_id}|${ym}`, res.data); return res.data;
+  }
+
+  async function detail(v) {
+    const box = $('#bkDet', v); if (!box) return;
+    const r = S.rows.find(x => x.client_id === S.sel); if (!r) { box.innerHTML = ''; return; }
+    const ym = S.ym, m = mrow(r.client_id, ym) || { checks: {}, docs_pending: [] }, cnt = (S.counts.get(r.client_id) || {})[ym] || {}, c = clientById(r.client_id);
+    const closed = !!m.closed_at, canEdit = true;
+    box.innerHTML = `<div class="card"><h3>${esc(c.name)} — ${monthName(ym)}</h3><div class="muted small" style="margin-bottom:6px">${r.software === 'tally' ? `Tally Prime · company “${esc(r.company || '—')}”` : r.software === 'zoho' ? `Zoho Books${r.company ? ` · “${esc(r.company)}”` : ''}` : 'Other software'}${r.at ? ` · checked from ${r.software === 'tally' ? 'Tally' : 'books'} ${fmtDateTime(r.at)}` : ' · not synced yet'}</div>
+        <table style="width:100%" class="bk-ck">${CHECKS.map(([k, l, f]) => { const s = (m.checks || {})[k] || 'n', n = f(cnt);
+          return `<tr><td class="small"><b>${l}</b></td><td><button class="gfy-c ${ST[s][0]} bk-cb" data-ck="${k}" ${closed ? 'disabled' : ''} title="${ST[s][2]} — click to change" aria-label="${l}: ${ST[s][2]}">${ST[s][1]}</button></td><td class="small">${n ? `${n} entr${n === 1 ? 'y' : 'ies'} in ${r.software === 'tally' ? 'Tally' : 'the books'}` : r.at ? '<span class="muted">None this month</span>' : ''}</td></tr>`; }).join('')}
+          <tr><td class="small"><b>Sales vs GSTR-1</b></td><td id="bkG1">${chip('n')}</td><td class="small" id="bkG1t"><span class="muted">…</span></td></tr>
+          <tr><td class="small"><b>Purchases vs GSTR-2B</b></td><td id="bkG2">${chip('n')}</td><td class="small" id="bkG2t"><span class="muted">…</span></td></tr></table>
+        <div class="bk-docs"><b class="small">Documents pending from the client</b><div class="bk-dl">${[...new Set([...(r.docs || []), ...DOCS.slice(0, 4), ...(m.docs_pending || [])])].map(d => `<label class="check small"><input type="checkbox" data-doc="${esc(d)}" ${(m.docs_pending || []).includes(d) ? 'checked' : ''} ${closed ? 'disabled' : ''}> ${esc(d)}</label>`).join('')}
+          ${closed ? '' : '<input class="small" id="bkDocAdd" placeholder="Other document + Enter" style="width:190px">'}</div>
+          ${(m.docs_pending || []).length ? `<div class="small"><a href="#" id="bkRem">Remind on Telegram</a>${m.reminded_at ? ` <span class="muted">· reminded ${fmtDateTime(m.reminded_at)}</span>` : ''}</div>` : ''}</div>
+        ${r.software !== 'tally' ? `<div class="small" style="margin-top:8px"><label>Books updated till <input type="date" id="bkTill" value="${esc(r.books_till || '')}"></label></div>` : ''}
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">${closed ? `<span class="pill rp-ok">Closed ${fmtDate(iso(new Date(m.closed_at)))}${m.closed_by ? ' · ' + esc(profName(m.closed_by) || '') : ''}</span>${isManager() ? '<button class="btn sm" id="bkReopen">Reopen</button>' : ''}`
+          : `<button class="btn sm primary" id="bkClose">Mark ${MN[+ym.slice(5) - 1]} closed</button>`}<span id="bkPushW"></span>
+          <a class="btn sm" href="#/bank">Bank statement → Tally</a></div></div>
+      <div class="card" id="bkTb"><div class="loading">Reading the trial balance…</div></div>`;
+    $$('[data-ck]', box).forEach(b => b.onclick = async () => { const k = b.dataset.ck, cur = (m.checks || {})[k] || 'n';
+      try { await saveMonth(r, ym, { checks: { ...(m.checks || {}), [k]: NEXT[cur] } }); route(); } catch (e) { toast(friendly(e), true); } });
+    const setDocs = async list => { try { await saveMonth(r, ym, { docs_pending: list }); route(); } catch (e) { toast(friendly(e), true); } };
+    $$('[data-doc]', box).forEach(i => i.onchange = () => setDocs($$('[data-doc]', box).filter(x => x.checked).map(x => x.dataset.doc)));
+    const da = $('#bkDocAdd', box); if (da) da.onkeydown = e => { if (e.key === 'Enter' && da.value.trim()) setDocs([...new Set([...(m.docs_pending || []), da.value.trim()])]); };
+    const rm = $('#bkRem', box); if (rm) rm.onclick = e => { e.preventDefault(); remind(r, ym); };
+    const tl = $('#bkTill', box); if (tl) tl.onchange = async () => { try { await must(sb.from('books_clients').update({ books_till: tl.value || null }).eq('client_id', r.client_id)); toast('Saved'); route(); } catch (e) { toast(friendly(e), true); } };
+    const cl = $('#bkClose', box); if (cl) cl.onclick = async () => {
+      const open = CHECKS.filter(([k]) => !['y', 'na'].includes((m.checks || {})[k] || 'n')).map(x => x[1]);
+      if (open.length && !confirm(`Not ticked yet: ${open.join(', ')}.\nClose ${monthName(ym)} anyway?`)) return;
+      try { await saveMonth(r, ym, { closed_at: new Date().toISOString(), closed_by: me.id, docs_pending: [] }); toast(`${monthName(ym)} closed`); route(); } catch (e) { toast(friendly(e), true); } };
+    const ro = $('#bkReopen', box); if (ro) ro.onclick = async () => { try { await saveMonth(r, ym, { closed_at: null, closed_by: null }); route(); } catch (e) { toast(friendly(e), true); } };
+    // trial balance + GST checks need the full sync row and the year's GST data
+    const F = await full(r.client_id); if (S.sel !== r.client_id || S.ym !== ym) return;
+    tbCard($('#bkTb', box), r, F.sync);
+    gstChecks(box, r, ym, F).catch(e => { const t = $('#bkG2t', box); if (t) t.innerHTML = `<span class="muted">${esc(friendly(e))}</span>`; });
+  }
+
+  function tbCard(el, r, s) {
+    if (!el) return;
+    if (!s || !s.tb) { el.innerHTML = `<h3>From ${r.software === 'tally' ? 'Tally' : 'the books'} — trial balance</h3><p class="muted small">${r.software === 'tally' ? 'Not synced yet. Open the company in Tally Prime on this computer and click <b>Sync</b>.' : 'The Zoho Books connection comes in the next update.'}</p>`; return; }
+    const t = s.tb, bank = (t.bank || 0) + (t.od || 0), W = [];
+    if ((t.cash || 0) < 0) W.push(['cash', 'Cash is negative — check cash entries']);
+    if (Math.abs(t.suspense || 0) >= 1) W.push(['suspense', 'Clear before month close']);
+    const P = (t.sales || 0) * -1 + (t.dinc || 0) * -1 + (t.iinc || 0) * -1 - (t.purchases || 0) - (t.dexp || 0) - (t.iexp || 0);
+    const rows = [['Cash in hand', t.cash, 'cash'], ['Bank (as per books)', bank, 'bank'], ['Sundry debtors', t.debtors, 'debtors'], ['Sundry creditors', -(t.creditors || 0), 'creditors'],
+      [`Sales (Apr–${MS[Math.max(0, fyMonths(S.fs).indexOf((s.till || s.to || '').slice(0, 7)))]})`, -(t.sales || 0), 'sales'], ['Purchases', t.purchases, 'purchases'], ['Expenses (direct + indirect)', (t.dexp || 0) + (t.iexp || 0), 'exp'],
+      ['Profit before stock adjustment', P, 'profit'], ['Duties & taxes payable (net)', -(t.taxes || 0), 'taxes'], ['Suspense A/c', t.suspense, 'suspense']];
+    const w = k => (W.find(x => x[0] === k) || [])[1];
+    el.innerHTML = `<h3>From ${r.software === 'tally' ? 'Tally' : 'the books'} — trial balance at ${fmtDate(s.till || s.to)}</h3><div class="muted small" style="margin-bottom:6px">Read from ${r.software === 'tally' ? 'Tally' : 'the books'} ${fmtDateTime(s.at)}, never typed · warnings in amber</div>
+      <table style="width:100%">${rows.map(([l, a, k]) => `<tr><td class="small"><b>${l}</b></td><td class="small" style="text-align:right;white-space:nowrap">${a < 0 ? '−' : ''}${money(a)}</td><td class="small ${w(k) ? 'warn-t' : 'muted'}">${w(k) || '—'}</td></tr>`).join('')}</table>
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm primary" id="bkPdf">Monthly report to client (PDF)</button><button class="btn sm" id="bkTbX">Download trial balance (Excel)</button></div>`;
+    $('#bkTbX', el).onclick = () => tbExcel(r, s);
+    $('#bkPdf', el).onclick = () => reportPdf(r, s).catch(e => toast(friendly(e), true));
+  }
+
+  // GSTR-1 invoices not in Tally sales · GSTR-2B bills not in Tally purchases (uses the year data the GST pages already keep)
+  async function gstChecks(box, r, ym, F) {
+    const c = clientById(r.client_id), set = (id, s, html) => { const a = $(`#${id}`, box), b = $(`#${id}t`, box); if (a) a.innerHTML = chip(s); if (b) b.innerHTML = html; };
+    if (!c.gstin) { set('bkG1', 'x', '<span class="muted">No GSTIN</span>'); set('bkG2', 'x', '<span class="muted">No GSTIN</span>'); return; }
+    if (r.software !== 'tally' || !F.refs) { const t = '<span class="muted">After the first Tally sync</span>'; set('bkG1', 'n', t); set('bkG2', 'n', t); return; }
+    const D = S.gst.get(`${r.client_id}|${S.fs}`) || await YR.load(c, S.fs); S.gst.set(`${r.client_id}|${S.fs}`, D);
+    if (S.sel !== r.client_id || S.ym !== ym) return;
+    const x = D.months[ym]; if (!x) return;
+    const sref = new Set(F.refs.s || []), N = TALLY.normInv;
+    const g1 = x.g1.filter(d => d.no && /^(B2B|EXP|CDNR|SEZ)/.test(d.sec || 'B2B')), g1miss = g1.filter(d => !sref.has(N(d.no)));
+    set('bkG1', !g1.length ? 'n' : g1miss.length ? 'd' : 'y', !g1.length ? '<span class="muted">No GSTR-1 invoices in the tracker for this month</span>'
+      : g1miss.length ? `${g1miss.length} of ${g1.length} GSTR-1 invoice${g1.length > 1 ? 's' : ''} not found in Tally sales <span class="muted">(${esc(g1miss.slice(0, 3).map(d => d.no).join(', '))}${g1miss.length > 3 ? '…' : ''})</span>` : `All ${g1.length} GSTR-1 invoices are in Tally`);
+    const P = F.refs.p || [], byG = new Set(P.map(p => `${p[0]}|${p[1]}`)), byN = new Set(P.map(p => p[1]));
+    const b2 = (x.b2 || []).filter(b => !b.typ || !/^C/.test(b.typ)).filter(b => (+b.t || 0) > 0);
+    const miss = b2.filter(b => !(byG.has(`${String(b.g).toUpperCase()}|${N(b.i)}`) || byN.has(N(b.i))));
+    const tax = miss.reduce((a, b) => a + (+b.ig || 0) + (+b.cg || 0) + (+b.sg || 0) + (+b.cs || 0), 0);
+    set('bkG2', !b2.length ? 'n' : miss.length ? 'd' : 'y', !b2.length ? '<span class="muted">No GSTR-2B for this month in the tracker</span>'
+      : miss.length ? `${miss.length} bill${miss.length > 1 ? 's' : ''} in 2B not in Tally · ${money(tax)} tax` : `All ${b2.length} GSTR-2B bills are in Tally`);
+    const w = $('#bkPushW', box);
+    if (w && miss.length && !(mrow(r.client_id, ym) || {}).closed_at) { w.innerHTML = `<button class="btn sm">Push ${miss.length} missing 2B bill${miss.length > 1 ? 's' : ''} to Tally</button>`; $('button', w).onclick = () => pushDlg(r, ym, miss, F); }
+  }
+
+  function pushDlg(r, ym, bills, F) {
+    const L = (F.sync && F.sync.ledgers) || [], by = k => L.filter(l => l[2] === k).map(l => l[0]);
+    const cred = L.filter(l => l[2] === 'creditors'), pur = by('purchases'), tx = by('taxes');
+    const pick = re => tx.find(n => re.test(n) && /input|itc/i.test(n)) || tx.find(n => re.test(n)) || '';
+    const sup = b => { const g = String(b.g || '').toUpperCase(), byG = cred.find(l => l[4] && l[4] === g); if (byG) return [byG[0], false];
+      const byN = cred.find(l => l[0].toLowerCase().replace(/[^a-z0-9]/g, '') === String(b.n || '').toLowerCase().replace(/[^a-z0-9]/g, '')); return byN ? [byN[0], false] : [String(b.n || g).trim(), true]; };
+    const rate = b => { const t = +b.t || 0, g = (+b.ig || 0) + (+b.cg || 0) + (+b.sg || 0); return t ? Math.round(g / t * 100) : 0; };
+    const purFor = b => { const rt = rate(b); return pur.find(n => new RegExp(`(^|\\D)${rt}\\s*%`).test(n)) || pur[0] || ''; };
+    const dl = (id, list) => `<datalist id="${id}">${list.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+    const m = modal(`Push ${bills.length} missing GSTR-2B bill${bills.length > 1 ? 's' : ''} to Tally — ${esc(r.company || '')}`, `
+      <p class="small muted" style="margin-top:0">These bills are in GSTR-2B for ${monthName(ym)} but not in the Tally books. Check the supplier and purchase ledgers, then send. Nothing goes to Tally until you click <b>Send to Tally</b>.</p>
+      ${dl('bkCr', cred.map(l => l[0]))}${dl('bkPu', pur)}${dl('bkTx', tx)}
+      <div class="table-wrap"><table class="bk-push"><thead><tr><th></th><th>Supplier ledger</th><th>Bill no · date</th><th class="num">Taxable</th><th class="num">GST</th><th>Purchase ledger</th></tr></thead><tbody>
+      ${bills.map((b, i) => { const [s, nw] = sup(b), g = (+b.ig || 0) + (+b.cg || 0) + (+b.sg || 0) + (+b.cs || 0);
+        return `<tr data-i="${i}"><td><input type="checkbox" checked aria-label="Send this bill"></td><td><input list="bkCr" data-f="party" value="${esc(s)}" style="width:220px">${nw ? '<div class="small warn-t">New ledger — will be made under Sundry Creditors</div>' : ''}<div class="small muted">${esc(b.g || '')}</div></td>
+          <td class="small">${esc(b.i)} · ${fmtDate(b.d)}</td><td class="num small">${money(b.t)}</td><td class="num small">${money(g)} <span class="muted">${rate(b)}%</span></td><td><input list="bkPu" data-f="led" value="${esc(purFor(b))}" style="width:170px"></td></tr>`; }).join('')}
+      </tbody></table></div>
+      <div class="toolbar small" style="margin-top:8px"><label>Voucher type <input id="bkVt" value="Purchase" style="width:110px"></label><label>IGST <input list="bkTx" id="bkLi" value="${esc(pick(/igst/i))}" style="width:150px"></label>
+        <label>CGST <input list="bkTx" id="bkLc" value="${esc(pick(/cgst/i))}" style="width:150px"></label><label>SGST <input list="bkTx" id="bkLs" value="${esc(pick(/sgst|utgst/i))}" style="width:150px"></label><label>Cess <input list="bkTx" id="bkLx" value="${esc(pick(/cess/i))}" style="width:120px"></label></div>
+      <p class="small muted">Vouchers are made as accounting entries with narration “from GSTR-2B · JLR tracker”, dated on the bill date. Edit or delete them in Tally like any other entry.</p>`,
+      { wide: true, saveText: 'Send to Tally', onSave: async () => {
+        const L2 = { ig: $('#bkLi', m.el).value.trim(), cg: $('#bkLc', m.el).value.trim(), sg: $('#bkLs', m.el).value.trim(), cs: $('#bkLx', m.el).value.trim() };
+        const send = $$('tbody tr[data-i]', m.el).filter(tr => $('input[type=checkbox]', tr).checked).map(tr => { const b = bills[+tr.dataset.i], party = $('[data-f=party]', tr).value.trim();
+          return { party, newParty: !cred.some(l => l[0] === party), gstin: String(b.g || '').toUpperCase(), no: b.i, d: b.d, t: +b.t || 0, ig: +b.ig || 0, cg: +b.cg || 0, sg: +b.sg || 0, cs: +b.cs || 0, led: $('[data-f=led]', tr).value.trim() }; });
+        if (!send.length) { toast('Tick at least one bill', true); return false; }
+        const need = []; if (send.some(b => !b.party || !b.led)) need.push('supplier and purchase ledger on every row');
+        if (send.some(b => b.ig) && !L2.ig) need.push('IGST ledger'); if (send.some(b => b.cg) && !L2.cg) need.push('CGST ledger'); if (send.some(b => b.sg) && !L2.sg) need.push('SGST ledger'); if (send.some(b => b.cs) && !L2.cs) need.push('Cess ledger');
+        if (need.length) { toast(`Fill the ${need.join(', ')}`, true); return false; }
+        try {
+          const res = await TALLY.pushPurchases(r.company, send, L2, $('#bkVt', m.el).value.trim() || 'Purchase');
+          if (res.errors || !res.created) { toast(`Tally created ${res.created} voucher${res.created === 1 ? '' : 's'}, ${res.errors} error${res.errors === 1 ? '' : 's'} — check the ledgers in Tally`, true); if (!res.created) return false; }
+          else toast(`${res.created} purchase voucher${res.created > 1 ? 's' : ''} created in Tally — ${r.company}`);
+          AUDIT.event('tally_push', `${clientName(r.client_id)} ${ym}: ${res.created} purchase vouchers sent to Tally`);
+          await syncOne(r, null, true);
+        } catch (e) { toast(friendly(e), true); return false; }
+      } });
+  }
+
+  async function syncOne(r, btn, quiet) {
+    if (!r.company) { toast('Set the Tally company name first (⚙ on the row)', true); settingsDlg(r); return; }
+    const t0 = btn && btn.textContent; if (btn) { btn.disabled = true; btn.textContent = 'Reading…'; }
+    try {
+      const s = await TALLY.sync(r.company, S.fs), refs = s.refs; delete s.refs;
+      const till = s.till && (!r.books_till || s.till > r.books_till || S.fs === fyNow()) ? s.till : r.books_till;
+      await must(sb.from('books_clients').update({ sync: { ...s, by: me.id }, refs, books_till: till }).eq('client_id', r.client_id));
+      S.full.delete(r.client_id);
+      if (!quiet) toast(`${clientName(r.client_id)} — synced from Tally Prime`);
+      route();
+    } catch (e) { toast(`${clientName(r.client_id)}: ${friendly(e)}`, true); if (btn) { btn.disabled = false; btn.textContent = t0; } }
+  }
+  async function syncAll(btn) {
+    let list; try { btn.disabled = true; list = await TALLY.companies(); } catch (e) { btn.disabled = false; return toast(friendly(e), true); }
+    const open = new Set(list.map(c => c.name.toLowerCase())), todo = S.rows.filter(r => r.software === 'tally' && r.company && open.has(r.company.toLowerCase()));
+    if (!todo.length) { btn.disabled = false; return toast(list.length ? `Open in Tally: ${list.map(c => c.name).join(', ')} — none of them is set on a client here (⚙ on the row)` : 'No company is open in Tally Prime', true); }
+    let ok = 0;
+    for (const [i, r] of todo.entries()) { btn.textContent = `Reading ${i + 1} of ${todo.length}…`;
+      try { const s = await TALLY.sync(r.company, S.fs), refs = s.refs; delete s.refs; await must(sb.from('books_clients').update({ sync: { ...s, by: me.id }, refs, books_till: s.till || r.books_till }).eq('client_id', r.client_id)); S.full.delete(r.client_id); ok++; }
+      catch (e) { toast(`${clientName(r.client_id)}: ${friendly(e)}`, true); } }
+    toast(`${ok} of ${todo.length} compan${todo.length > 1 ? 'ies' : 'y'} synced from Tally`); route();
+  }
+
+  function remind(r, ym) {
+    const c = clientById(r.client_id), P = ym ? [[ym, (mrow(r.client_id, ym) || {}).docs_pending || []]] : pend(r);
+    if (!P.length) return toast('Nothing pending', true);
+    const msg = `Dear ${c.contact_person || c.name},\nFor your accounts, please send:\n${P.map(([y, d]) => `• ${monthName(y)}: ${d.join(', ')}`).join('\n')}\n\nThank you,\n${settings.firm_name || 'JLR Compliance'}`;
+    window.open(waShare(msg, c.phone), '_blank', 'noopener');
+    P.forEach(([y]) => saveMonth(r, y, { reminded_at: new Date().toISOString() }).catch(() => {}));
+  }
+
+  function portDlg() {
+    const m = modal('Tally Prime on this computer', `<p class="small">In Tally Prime on <b>this computer</b>: <b>F1: Help → Settings → Connectivity</b> → set <b>TallyPrime acts as</b> to <b>Both</b>, <b>Port</b> 9000 → save. Do it once on each staff computer.</p>
+      <p class="small">The JLR add-on (2.6.0 or later) passes the tracker's requests to Tally on this computer only. Add-on here: <b>${esc(TALLY.ver() || 'not found')}</b>.</p>
+      <label>Port <input id="bkPt" type="number" min="1" max="65535" value="${TALLY.port()}" style="width:110px"></label>
+      <div id="bkPtR" class="small" style="margin-top:10px"></div>`, { saveText: 'Check connection', onSave: async () => {
+        TALLY.setPort($('#bkPt', m.el).value); const out = $('#bkPtR', m.el); out.textContent = 'Asking Tally…';
+        try { const L = await TALLY.companies(); out.innerHTML = L.length ? `<span class="ok-t">✓ Connected.</span> Open in Tally: <b>${L.map(c => esc(c.name)).join(', ')}</b>` : '<span class="warn-t">Connected, but no company is open in Tally.</span>'; }
+        catch (e) { out.innerHTML = `<span class="warn-t">${esc(friendly(e))}</span>`; }
+        return false; } });
+  }
+
+  async function settingsDlg(r) {
+    const isNew = !r, have = new Set(S.rows.map(x => x.client_id));
+    const cand = isNew ? clients.filter(c => c.active !== false && !have.has(c.id)).sort((a, b) => a.name.localeCompare(b.name)) : [];
+    if (isNew && !cand.length) return toast('All clients are already in Bookkeeping', true);
+    r = r || { software: 'tally', close_day: 10, docs: ['Bank statement', 'Purchase bills', 'Sales bills'] };
+    const m = modal(isNew ? 'Add client to Bookkeeping' : `Bookkeeping — ${esc(clientName(r.client_id))}`, `
+      ${isNew ? `<label>Client <input list="bkCl" id="bkC" placeholder="Type client name" style="width:100%"></label><datalist id="bkCl">${cand.map(c => `<option value="${esc(c.name)}">`).join('')}</datalist>` : ''}
+      <div class="grid2"><label>Books kept in <select id="bkSw"><option value="tally" ${r.software === 'tally' ? 'selected' : ''}>Tally Prime</option><option value="zoho" ${r.software === 'zoho' ? 'selected' : ''}>Zoho Books</option><option value="other" ${r.software === 'other' ? 'selected' : ''}>Other</option></select></label>
+        <label>Staff <select id="bkSf">${staffOpts(r.staff || '', { blank: `Client's staff (${profName((clientById(r.client_id) || {}).default_staff) || '—'})` })}</select></label></div>
+      <label>Company name in Tally / Zoho <input id="bkCo" list="bkCos" value="${esc(r.company || '')}" placeholder="Exactly as in Tally, e.g. Velan Textiles 26-27" style="width:100%"></label><datalist id="bkCos"></datalist>
+      <div class="small muted" id="bkCoH">Companies open in Tally on this computer show in the list.</div>
+      <label>Close each month by day <input type="number" id="bkCd" min="1" max="28" value="${r.close_day || 10}" style="width:80px"> of the next month</label>
+      <div><b class="small">Documents the client sends every month</b><div class="bk-dl">${[...new Set([...DOCS, ...(r.docs || [])])].map(d => `<label class="check small"><input type="checkbox" data-sd="${esc(d)}" ${(r.docs || []).includes(d) ? 'checked' : ''}> ${esc(d)}</label>`).join('')}</div></div>
+      ${!isNew && isManager() ? '<p><button class="btn sm danger" id="bkDel">Remove from Bookkeeping</button></p>' : ''}`, { saveText: isNew ? 'Add' : 'Save', onSave: async () => {
+        let cid = r.client_id;
+        if (isNew) { const v = $('#bkC', m.el).value.trim().toLowerCase(), c = cand.find(x => x.name.toLowerCase() === v) || cand.find(x => x.name.toLowerCase().includes(v)); if (!v || !c) { toast('Pick the client from the list', true); return false; } cid = c.id; }
+        const rec = { client_id: cid, software: $('#bkSw', m.el).value, company: $('#bkCo', m.el).value.trim() || null, staff: $('#bkSf', m.el).value || null,
+          close_day: Math.min(28, Math.max(1, +$('#bkCd', m.el).value || 10)), docs: $$('[data-sd]', m.el).filter(x => x.checked).map(x => x.dataset.sd), active: true };
+        try { await must(isNew ? sb.from('books_clients').upsert(rec) : sb.from('books_clients').update(rec).eq('client_id', cid)); toast('Saved'); S.sel = cid; route(); }
+        catch (e) { toast(friendly(e), true); return false; } } });
+    const del = $('#bkDel', m.el); if (del) del.onclick = async () => { if (!confirm('Remove this client from Bookkeeping? Month checklists stay saved.')) return;
+      try { await must(sb.from('books_clients').update({ active: false }).eq('client_id', r.client_id)); m.close(); route(); } catch (e) { toast(friendly(e), true); } };
+    if (TALLY.ready()) TALLY.companies().then(L => { const dl = $('#bkCos', m.el); if (dl) dl.innerHTML = L.map(c => `<option value="${esc(c.name)}">`).join('');
+      const h = $('#bkCoH', m.el); if (h) h.textContent = L.length ? `Open in Tally now: ${L.map(c => c.name).join(', ')}` : 'No company is open in Tally on this computer right now.'; }).catch(e => { const h = $('#bkCoH', m.el); if (h) h.textContent = friendly(e); });
+    else { const h = $('#bkCoH', m.el); if (h) h.textContent = 'Install / update the JLR add-on (2.6.0) to pick from the companies open in Tally.'; }
+  }
+
+  async function tbExcel(r, s) {
+    const X = await loadXlsx(), wb = X.utils.book_new(), c = clientById(r.client_id);
+    const rows = [[`${c.name} — trial balance at ${fmtDate(s.till || s.to)} (from Tally${s.company ? ': ' + s.company : ''}, read ${fmtDateTime(s.at)})`], [], ['Ledger', 'Group', 'Debit', 'Credit']];
+    (s.ledgers || []).filter(l => l[3]).sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0])).forEach(l => rows.push([l[0], l[1], l[3] > 0 ? l[3] : '', l[3] < 0 ? -l[3] : '']));
+    const n = rows.length; rows.push(['Total', '', { f: `SUM(C4:C${n})` }, { f: `SUM(D4:D${n})` }]);
+    const ws = X.utils.aoa_to_sheet(rows); ws['!cols'] = [{ wch: 40 }, { wch: 26 }, { wch: 16 }, { wch: 16 }];
+    X.utils.book_append_sheet(wb, ws, 'Trial balance'); X.writeFile(wb, `Trial balance ${c.client_code || c.name} ${s.till || s.to}.xlsx`);
+  }
+  async function reportPdf(r, s) {
+    if (!(window.jspdf && window.jspdf.jsPDF)) await new Promise((ok, bad) => { const x = document.createElement('script'); x.src = 'jspdf.umd.min.js'; x.onload = ok; x.onerror = () => bad(new Error('Could not load the PDF maker')); document.head.appendChild(x); });
+    if (!window.jspdf.jsPDF.API.autoTable) await new Promise((ok, bad) => { const x = document.createElement('script'); x.src = 'jspdf.plugin.autotable.min.js'; x.onload = ok; x.onerror = () => bad(new Error('Could not load the PDF table maker')); document.head.appendChild(x); });
+    const c = clientById(r.client_id), t = s.tb || {}, doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' }), R = v => (v < 0 ? '-' : '') + Math.round(Math.abs(+v || 0)).toLocaleString('en-IN');
+    const till = s.till || s.to, ym = S.ym, m = mrow(r.client_id, ym), cnt = (S.counts.get(r.client_id) || {})[ym] || {};
+    doc.setFontSize(16); doc.text(c.name, 40, 50); doc.setFontSize(10); doc.setTextColor(90);
+    doc.text(`Accounts summary up to ${fmtDate(till)} · prepared by ${settings.firm_name || 'JLR Compliance'} from your ${r.software === 'tally' ? 'Tally' : ''} books`, 40, 68); doc.setTextColor(0);
+    const P = -(t.sales || 0) - (t.dinc || 0) - (t.iinc || 0) - (t.purchases || 0) - (t.dexp || 0) - (t.iexp || 0);
+    doc.autoTable({ startY: 86, head: [['Profit & loss (financial year to date)', 'Amount (₹)'.replace('₹', 'Rs')]], body: [['Sales', R(-(t.sales || 0))], ['Other income', R(-(t.dinc || 0) - (t.iinc || 0))], ['Purchases', R(t.purchases)], ['Expenses', R((t.dexp || 0) + (t.iexp || 0))], ['Profit before stock adjustment', R(P)]], theme: 'grid', styles: { fontSize: 10 }, columnStyles: { 1: { halign: 'right' } }, headStyles: { fillColor: [29, 53, 87] } });
+    doc.autoTable({ startY: doc.lastAutoTable.finalY + 16, head: [[`Balances at ${fmtDate(till)}`, 'Amount (Rs)']], body: [['Cash in hand', R(t.cash)], ['Bank', R((t.bank || 0) + (t.od || 0))], ['Receivables (sundry debtors)', R(t.debtors)], ['Payables (sundry creditors)', R(-(t.creditors || 0))], ['GST and other taxes payable (net)', R(-(t.taxes || 0))]], theme: 'grid', styles: { fontSize: 10 }, columnStyles: { 1: { halign: 'right' } }, headStyles: { fillColor: [29, 53, 87] } });
+    const todo = [...((m && m.docs_pending) || []).map(d => `Please send: ${d} (${monthName(ym)})`)];
+    if (Object.keys(cnt).length) todo.unshift(`${monthName(ym)}: ${Object.entries(cnt).filter(([k]) => k !== 'bank').map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', ')} entries in the books`);
+    doc.autoTable({ startY: doc.lastAutoTable.finalY + 16, head: [['Notes']], body: (todo.length ? todo : ['Books are up to date. Nothing pending from you.']).map(x => [x]), theme: 'grid', styles: { fontSize: 10 }, headStyles: { fillColor: [29, 53, 87] } });
+    doc.setFontSize(8); doc.setTextColor(120); doc.text('Figures are from the books as on the date above, before closing stock and year-end adjustments.', 40, doc.internal.pageSize.getHeight() - 30);
+    doc.save(`Accounts summary ${c.client_code || c.name} ${till}.pdf`);
+  }
+  return { view, S, fyMonths, behind, mstate };
+})();
+VIEWS.books = v => BK.view(v);
+
 VIEWS.renewals = async v => {
   const r = await safe(sb.from('renewals').select('*').order('expires_on', { ascending: true, nullsFirst: false }).limit(5000));
   if (r.error) return notReady(v, 'Renewals', 'update-session1.sql');
