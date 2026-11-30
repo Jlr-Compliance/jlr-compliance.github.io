@@ -75,7 +75,7 @@ const ROLE_LABEL = { admin: 'Admin', partner: 'Partner', manager: 'Manager', sta
 const ROLE_LV = { staff: 0, manager: 1, partner: 2, admin: 3 };
 const ACC_ROLES = ['partner', 'manager', 'staff'];
 const ACC_GROUPS = [
-  ['Overview', [['dashboard', 'Dashboard', 'staff', 'fixed'], ['calendar', 'Due-date calendar', 'staff'], ['work', 'All work / My work', 'staff']]],
+  ['Overview', [['dashboard', 'Dashboard', 'staff', 'fixed'], ['teamshare', 'Team status picture for WhatsApp (Dashboard → Office)', 'manager'], ['calendar', 'Due-date calendar', 'staff'], ['work', 'All work / My work', 'staff']]],
   ['GST', [['work-gst', 'GST work', 'staff'], ['gst', 'GST review', 'staff'], ['filing', 'GST features', 'staff'],
     ['filing.overview', 'Overview', 'staff', 'fixed', 'filing'], ['filing.returns', 'GSTR-1 & 3B', 'staff', '', 'filing'], ['filing.reg', 'Registration', 'admin', 'grant', 'filing'],
     ['filing.annual', 'GSTR-9 & 9C', 'staff', '', 'filing'], ['filing.lut', 'LUT', 'staff', '', 'filing'], ['filing.downloads', 'Filed downloads', 'staff', '', 'filing'], ['filing.reports', 'Year reports (GSTR-1, 2A, 2B, 3B, e-way bill …)', 'staff', '', 'filing'],
@@ -9746,7 +9746,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v124';
+const APP_VER = 'jlr-shell-v125';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -14033,6 +14033,112 @@ function editRequest(r, refresh) {
   if (d) d.onclick = async () => { if (!confirm('Delete this request?')) return; try { await must(sb.from('work_requests').delete().eq('id', r.id)); m.close(); toast('Deleted'); refresh && refresh(); } catch (e) { toast(friendly(e), true); } };
 }
 
+/* ---------- v125: team status picture for the team WhatsApp group (Dashboard → Office → 📲 Team status) ----------
+   Same rules as the Telegram morning list: overdue · due today to +3 days · waiting for client data, with client names.
+   Phone: Share → WhatsApp → group. Computer: Copy image → paste in WhatsApp (or Download). Text version via wa.me. */
+const TSHARE = {
+  MAX: 8,
+  byDue: (a, b) => ((a.due_date || '9999') < (b.due_date || '9999') ? -1 : (a.due_date || '9999') > (b.due_date || '9999') ? 1 : 0),
+  async data(rows) {
+    const now = new Date(), t = today(), in3 = iso(addDays(now, 3)), yd = iso(addDays(now, -1));
+    const [fy, rv] = await Promise.all([
+      safe(sb.from('tasks').select('id', { count: 'exact', head: true }).eq('status', 'Filed').eq('filed_on', yd)),
+      safe(sb.from('gst_reviews').select('client_id', { count: 'exact', head: true }).eq('state', 'sent'))]);
+    const item = r => ({ ret: r.return_name || r.work_type || 'Work', cl: (clientById(r.client_id) || {}).name || '—', due: r.due_date || '' });
+    const pick = list => ({
+      over: list.filter(r => r.due_date && r.due_date < t).sort(this.byDue).map(item),
+      soon: list.filter(r => r.due_date && r.due_date >= t && r.due_date <= in3).sort(this.byDue).map(item),
+      wait: list.filter(r => r.status === 'Pending data').sort(this.byDue).map(item) });
+    const staff = activeStaff(), ids = new Set(staff.map(p => p.id)), has = x => x.over.length + x.soon.length + x.wait.length;
+    const people = staff.map(p => ({ name: p.full_name || p.email, ...pick(rows.filter(r => r.assigned_to === p.id)) })).filter(has)
+      .sort((a, b) => b.over.length - a.over.length || b.soon.length - a.soon.length || a.name.localeCompare(b.name));
+    const un = { name: 'Not assigned', ...pick(rows.filter(r => !ids.has(r.assigned_to))) }; if (has(un)) people.push(un);
+    const tot = k => people.reduce((a, x) => a + x[k].length, 0);
+    return { at: now, people, over: tot('over'), soon: tot('soon'), wait: tot('wait'), filedY: fy.error ? null : fy.count, reviews: rv.error ? null : rv.count };
+  },
+  dayLabel: d => d.toLocaleDateString('en-IN', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric' }),
+  short: s => { if (!s) return ''; const [, m, d] = s.split('-'); return `${d} ${MONTHS[+m - 1]}`; },
+  site: () => location.origin + location.pathname.replace(/index\.html$/, ''),
+  text(d) {
+    const L = [`${firmName()} — team status, ${this.dayLabel(d.at)}`, `🔴 Overdue ${d.over} · 🟠 Due in 3 days ${d.soon} · ⏳ Waiting for data ${d.wait}`];
+    const sec = (icon, label, list, due) => { if (!list.length) return; L.push(`${icon} ${label}: ${list.length}`);
+      list.slice(0, this.MAX).forEach(x => L.push(`  • ${x.ret} — ${x.cl}${due && x.due ? ` (${this.short(x.due)})` : ''}`));
+      if (list.length > this.MAX) L.push(`  … and ${list.length - this.MAX} more`); };
+    if (!d.people.length) L.push('', 'Nothing overdue or due in the next 3 days.');
+    d.people.forEach(p => { L.push('', `👤 ${p.name}`); sec('🔴', 'Overdue', p.over, true); sec('🟠', 'Due in next 3 days', p.soon, true); sec('⏳', 'Waiting for client data', p.wait, false); });
+    const foot = [d.filedY !== null ? `Filed yesterday: ${d.filedY}` : '', d.reviews !== null ? `Reviews with senior: ${d.reviews}` : ''].filter(Boolean).join(' · ');
+    if (foot) L.push('', foot);
+    L.push(`Open the tracker: ${this.site()}`);
+    return L.join('\n');
+  },
+  draw(d) {
+    const W = 1000, P = 40, CW = W - 2 * P, S = 1.5, F = '"Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif';
+    const C = { teal: '#0F6E56', tealLt: '#9FE1CB', ink: '#1b1b1b', mute: '#5F5E5A', line: '#D3D1C7',
+      red: ['#FCEBEB', '#A32D2D', '#791F1F'], amber: ['#FAEEDA', '#854F0B', '#633806'], blue: ['#E6F1FB', '#185FA5', '#0C447C'] };
+    const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+    const font = (sz, b) => { ctx.font = `${b ? 600 : 400} ${sz}px ${F}`; };
+    const fit = (s, max) => { if (ctx.measureText(s).width <= max) return s; while (s.length > 1 && ctx.measureText(s + '…').width > max) s = s.slice(0, -1); return s.trimEnd() + '…'; };
+    const run = draw => {
+      let y = 0; const T = (s, x, yy, sz, col, b, align, max) => { if (!draw) return; font(sz, b); ctx.fillStyle = col; ctx.textAlign = align || 'left'; ctx.fillText(max ? fit(s, max) : s, x, yy); };
+      const R = (x, yy, w, h, col, r = 12) => { if (!draw) return; ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, yy, w, h, r) : ctx.rect(x, yy, w, h); ctx.fill(); };
+      if (draw) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, 99999); }
+      R(0, 0, W, 112, C.teal, 0);
+      T(firmName(), P, 50, 32, '#ffffff', true, 'left', CW);
+      T(`Team status · ${this.dayLabel(d.at)} · ${d.at.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`, P, 86, 20, C.tealLt, false, 'left', CW);
+      y = 136;
+      const bw = (CW - 32) / 3;
+      [[C.red, d.over, 'Overdue'], [C.amber, d.soon, 'Due in 3 days'], [C.blue, d.wait, 'Waiting for data']].forEach(([c, n, l], i) => {
+        const x = P + i * (bw + 16); R(x, y, bw, 96, c[0]); T(String(n), x + bw / 2, y + 52, 40, c[1], true, 'center'); T(l, x + bw / 2, y + 80, 18, c[2], false, 'center'); });
+      y += 96 + 30;
+      if (!d.people.length) { T('Nothing overdue or due in the next 3 days.', P, y + 24, 22, C.mute); y += 50; }
+      d.people.forEach((p, pi) => {
+        if (pi) { if (draw) { ctx.fillStyle = C.line; ctx.fillRect(P, y, CW, 1); } y += 22; }
+        y += 26; T(p.name, P, y, 25, C.ink, true, 'left', CW * 0.55);
+        T([p.over.length ? `${p.over.length} overdue` : '', p.soon.length ? `${p.soon.length} due soon` : '', p.wait.length ? `${p.wait.length} waiting` : ''].filter(Boolean).join(' · '), P + CW, y, 18, C.mute, false, 'right', CW * 0.42);
+        y += 12;
+        [[C.red, 'Overdue', p.over, true], [C.amber, 'Due in next 3 days', p.soon, true], [C.blue, 'Waiting for client data', p.wait, false]].forEach(([c, lab, list, due]) => {
+          if (!list.length) return;
+          y += 30; if (draw) { ctx.fillStyle = c[1]; ctx.beginPath(); ctx.arc(P + 7, y - 6, 6, 0, 7); ctx.fill(); }
+          T(`${lab} (${list.length})`, P + 22, y, 19, c[2], true);
+          list.slice(0, this.MAX).forEach(x => { y += 28;
+            T(`${x.ret} · ${x.cl}`, P + 22, y, 19, C.ink, false, 'left', CW - 22 - (due ? 110 : 0));
+            if (due && x.due) T(this.short(x.due), P + CW, y, 19, c[1], true, 'right'); });
+          if (list.length > this.MAX) { y += 26; T(`+ ${list.length - this.MAX} more`, P + 22, y, 17, C.mute); }
+        });
+        y += 14;
+      });
+      y += 16; if (draw) { ctx.fillStyle = C.line; ctx.fillRect(P, y, CW, 1); }
+      y += 32; T([d.filedY !== null ? `Filed yesterday: ${d.filedY}` : '', d.reviews !== null ? `Reviews with senior: ${d.reviews}` : ''].filter(Boolean).join('   ·   '), P, y, 19, C.ink);
+      y += 28; T(this.site(), P, y, 16, C.mute, false, 'left', CW);
+      return y + 28;
+    };
+    const H = run(false);
+    cv.width = Math.round(W * S); cv.height = Math.round(H * S); ctx.scale(S, S); run(true);
+    return cv;
+  },
+  async open(rows) {
+    const d = await this.data(rows), cv = this.draw(d), txt = this.text(d);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/png')); if (!blob) throw new Error('Could not make the picture on this browser');
+    const name = `team-status-${today()}.png`, file = new File([blob], name, { type: 'image/png' }), url = URL.createObjectURL(blob);
+    const caption = `${firmName()} — team status, ${this.dayLabel(d.at)}`;
+    let canFile = false; try { canFile = !!(navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) {}
+    const canCopy = !!(navigator.clipboard && window.ClipboardItem);
+    const m = modal('Team status for WhatsApp', `<p class="muted small" style="margin-top:0">${canFile ? '<b>Share picture</b> → WhatsApp → your team group → Send.' : '<b>Copy picture</b>, open the team group in WhatsApp and paste (Ctrl+V) — or Download and attach it.'} Client names are in the picture — send it only to the team group.</p>
+      <div style="text-align:center;background:var(--bg-soft, #f4f4f2);border-radius:10px;padding:10px"><img src="${url}" alt="Team status picture" style="max-width:100%;max-height:58vh;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.15)"></div>
+      <div class="toolbar" style="margin-top:12px;flex-wrap:wrap;gap:8px">
+        ${canFile ? '<button class="btn primary" data-tsh>📲 Share picture</button>' : ''}
+        ${canCopy ? `<button class="btn ${canFile ? '' : 'primary'}" data-tcp>Copy picture</button>` : ''}
+        <button class="btn" data-tdl>Download</button>
+        <span class="spacer"></span><button class="btn ghost" data-ttx>Send as text instead</button></div>`, { wide: true });
+    const el = m.el, cl = m.close; m.close = () => { URL.revokeObjectURL(url); cl(); };
+    const b = s => $(s, el);
+    if (b('[data-tsh]')) b('[data-tsh]').onclick = async () => { try { await navigator.share({ files: [file], text: caption }); } catch (e) { if (e && e.name !== 'AbortError') toast('Could not open the share menu — use Download', true); } };
+    if (b('[data-tcp]')) b('[data-tcp]').onclick = async () => { try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast('Picture copied — paste it in the WhatsApp team group'); } catch (e) { toast('This browser could not copy the picture — use Download', true); } };
+    b('[data-tdl]').onclick = () => { const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
+    b('[data-ttx]').onclick = () => { try { navigator.clipboard && navigator.clipboard.writeText(txt); } catch (e) {} window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank', 'noopener'); };
+  }
+};
+
 /* ---------- OFFICE (Manager, Partner, Admin) ---------- */
 async function dashOffice(body) {
   const now = new Date(), t = today(), in7 = iso(addDays(now, 7)), y = now.getFullYear(), m = now.getMonth() + 1;
@@ -14081,7 +14187,7 @@ async function dashOffice(body) {
   const filedM = mrows.filter(r => r.status === 'Filed').length;
   body.innerHTML = `
     <div class="page-head"><h2>Office</h2><span class="muted">${MONTHS_FULL[m - 1]} ${y} · ${filedM} of ${mrows.length} filed</span><span class="spacer"></span>
-      <button class="btn primary" id="oReq">+ Work request</button></div>
+      ${can('teamshare') ? '<button class="btn" id="oTs" title="Picture of today\'s work for the team WhatsApp group">📲 Team status</button>' : ''}<button class="btn primary" id="oReq">+ Work request</button></div>
     <div class="bento-stats card stats4" style="margin-bottom:14px">
       <a class="mini red k-late" href="#/work" data-oq="overdue">${kpiIco('late')}<span>Overdue</span><b>${overdue.length}</b></a>
       <a class="mini amber k-soon" href="#/work" data-oq="soon">${kpiIco('soon')}<span>Due in 7 days</span><b>${soon.length}</b></a>
@@ -14104,6 +14210,7 @@ async function dashOffice(body) {
   soonEl.innerHTML = taskTable(soon.slice(0, 50), { showArn: false, showAssigned: true }); bindTaskTable(soonEl, soon, refresh);
   if (reqs) { $('#oReqList', body).innerHTML = wrTable(reqs); bindWr($('#oReqList', body), reqs, refresh); }
   $('#oReq', body).onclick = () => reqs ? editRequest(null, refresh) : toast('Run update-session10.sql in Supabase first', true);
+  { const ts = $('#oTs', body); if (ts) ts.onclick = async () => { ts.disabled = true; try { await TSHARE.open(rows); } catch (e) { toast(friendly(e), true); } finally { ts.disabled = false; } }; }
   const t0 = t, mo = t.slice(0, 7);
   $$('[data-oq]', body).forEach(a => a.onclick = () => { wf = { ...WF_DEFAULT, status: a.dataset.oq === 'waiting' ? 'Pending data' : 'open', quick: a.dataset.oq === 'waiting' ? '' : a.dataset.oq }; });
   $$('[data-od]', body).forEach(a => a.onclick = () => { const [w, st] = a.dataset.od.split('|'); wf = { ...WF_DEFAULT, type: w, month: mo, status: st === 'progress' ? 'open' : st === 'overdue' ? 'open' : st, quick: st === 'overdue' ? 'overdue' : '' }; });
