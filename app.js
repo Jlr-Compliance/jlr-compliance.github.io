@@ -84,7 +84,7 @@ const ACC_GROUPS = [
   ['MCA', [['work-mca', 'MCA / ROC work', 'staff'], ['mca', 'Companies & LLPs', 'staff']]],
   ['Notices', [['notices', 'All notices', 'staff'], ['notices-gst', 'GST notices', 'staff'], ['notices-tds', 'TDS notices', 'staff'], ['notices-mca', 'MCA notices', 'staff']]],
   ['Tools', [['bank', 'Bank statements', 'staff'], ['acks', 'Filing acknowledgements', 'staff'], ['calc', 'Late fee calculator', 'staff'], ['checklists', 'Checklists', 'staff'], ['updates', 'Law updates', 'staff']]],
-  ['Accounting', [['books', 'Bookkeeping (Tally / Zoho)', 'staff']]],
+  ['Accounting', [['books', 'Bookkeeping (Tally / Zoho)', 'staff'], ['payables', 'Payables — 180-day ITC & MSME 45-day check', 'staff']]],
   ['Clients', [['clients.all', 'All clients (unticked: only their own clients — default staff or work / notice given to them)', 'manager', 'grant'], ['clients', 'Clients list', 'manager', 'grant'], ['clients.edit', 'Add / edit / import clients', 'manager', 'grant', 'clients'], ['docs', 'Documents for the month', 'staff'],
     ['onboarding', 'Onboarding', 'staff'], ['renewals', 'Renewals (DSC, LUT…)', 'staff'], ['inbox', 'Client mail', 'staff'], ['clientreport', 'Monthly client reports', 'staff']]],
   ['Payments & billing', [['taxpay', 'Tax payment intimation', 'staff'], ['billing', 'Billing & fees', 'manager']]],
@@ -755,6 +755,7 @@ const NI = {   // menu icons (stroke SVG paths)
   clients: '<circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20a6.5 6.5 0 0 1 13 0M17 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6 6 0 0 0-4-5.6"></path>',
   onboarding: '<path d="M9 11l3 3 8-8M20 12v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10"></path>',
   renewals: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"></path>',
+  pay: '<circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>',
   books: '<path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"></path><path d="M4 17a3 3 0 0 1 3-3h12M8 8h7M8 11h5"></path>',
   inbox: '<path d="M3 5h18v14H3zM3 7l9 6 9-6"></path>',
   clientreport: '<path d="M14 3H5v18h14V8zM14 3v5h5M8 13h8M8 17h5"></path>',
@@ -777,7 +778,7 @@ function navGroups() {
     ['MCA', [['work-mca', isManager() ? 'MCA / ROC work' : 'My MCA work', 'mca'], ['mca', 'Companies & LLPs', 'companies']]],
     !settings.notices_off && ['Notices', [['notices', 'All notices', 'notices'], ['notices-gst', 'GST notices', 'notices'], ['notices-tds', 'TDS notices', 'notices'], ['notices-mca', 'MCA notices', 'notices']]],
     ['Tools', [['bank', 'Bank statements', 'bank'], ['acks', 'Filing acknowledgements'], ['calc', 'Late fee calculator'], ['checklists', 'Checklists'], ['updates', 'Law updates']]],
-    ['Accounting', [['books', 'Bookkeeping', 'books']]],
+    ['Accounting', [['books', 'Bookkeeping', 'books'], ['payables', 'Payables 180d / MSME', 'pay']]],
     ['Clients', [['clients', 'Clients'], ['docs', 'Documents for the month'], ['onboarding', 'Onboarding'], ['renewals', 'Renewals (DSC, LUT…)'], ['inbox', 'Client mail'], ['clientreport', 'Monthly client reports']]],
     ['Payments & billing', [['taxpay', 'Tax payment intimation'], ['billing', 'Billing & fees']]],
     ['Office', [['health', 'Client health'], ['workload', 'Team workload'], P4() && ['profit', 'Fees & profitability'], ['reports', 'Reports'], ['activity', 'Activity log']]],
@@ -7060,7 +7061,7 @@ VIEWS.gst = async v => {
           <div class="grc meta"><div class="grc-b"><small>ITC method</small><b>${ITCM[M][0]}</b></div><div class="grc-a"><button class="link small" data-itcm>Change</button></div></div>
           <div class="grc meta"><div class="grc-b"><small>Client rules</small><b>${myRules}</b></div><div class="grc-a"><button class="link small" data-rules>Open</button></div></div></div>`;
       } else if (SN === 2) { content = `<p class="${G3gate.ok ? 'gr-okline' : 'note warn small'}" style="margin:0 0 10px">${G3gate.ok ? '✓ 2B complete — GSTR-3B can go for verification' : '2B is not complete yet: ' + G3gate.why.map(esc).join(' · ')}</p>`; checkLbl = '2B reconciliation checked'; }
-      else if (SN === 3) checkLbl = 'GSTR-3B workings done';
+      else if (SN === 3) { checkLbl = 'GSTR-3B workings done'; content = await PAY.note3b(c, grMonth).catch(() => ''); }   // v127: 180-day rule reminder
       else if (SN === 4) {
         const T = t3bOf(D3), Z = { t: 0, ig: 0, cg: 0, sg: 0, cs: 0 }, R = k => T[k] || Z;
         const tr = (l, x, noT) => `<tr><td>${l}</td><td class="r">${noT ? '' : gst$(x.t)}</td><td class="r">${gst$(x.ig)}</td><td class="r">${gst$(x.cg)}</td><td class="r">${gst$(x.sg)}</td><td class="r">${gst$(x.cs)}</td></tr>`;
@@ -8109,6 +8110,7 @@ VIEWS.gst = async v => {
     if (d.rs) { const [k, n] = d.rs.split(':'); grOv = false; grPos = { ret: k, s: +n }; grTab = ''; if (d.rf2) { grRecFilter = d.rf2; grTab = 'recon'; } render(); scrollTo({ top: 0 }); return; }
     if ('qlogin' in d) { gstQuickLogin(c.id); return; }
     if ('einv' in d) { einvDialog(); return; }
+    if (d.payopen) { PAY.S.cid = d.payopen; PAY.S.f = ''; location.hash = '#/payables'; return; }
     if ('einvup' in d) { b.disabled = true; try { await einvUpload(); } catch (err) { toast(friendly(err), true); } finally { b.disabled = false; } return; }
     if (d.einvf) { grEinvF = d.einvf; render(); return; }
     if ('einvxl' in d) { einvExcel().catch(err => toast(friendly(err), true)); return; }
@@ -9888,7 +9890,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v126';
+const APP_VER = 'jlr-shell-v127';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -10092,6 +10094,242 @@ const TALLY = (() => {
     return result(await call(vch));
   }
   return { ready, ver, port, setPort, call, parse, companies, sync, purchaseXml, pushPurchases, result, normInv, kindOf, baseOf, dt, clean };
+})();
+
+/* ---------- v127: Payables — 180-day ITC rule (CGST Sec 16(2) 2nd proviso, Rule 37) and MSME payment rule (Income-tax Sec 43B(h)) ----------
+   Accounting → Payables. Upload the outstanding payables report (Tally: Outstandings → Payables · Zoho Books: Payables / AP ageing) as on a date.
+   ITC on each unpaid bill comes from the purchase registers saved in GST review (share of the bill still unpaid); else estimated at 18/118.
+   MSME: suppliers marked Micro / Small (not traders) must be paid in 15 days, or the agreed days up to 45; else the expense is allowed only when paid. */
+const PAY = (() => {
+  const P = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const K = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const r2 = v => Math.round((+v || 0) * 100) / 100;
+  const n = v => { if (typeof v === 'number') return v; const x = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return isFinite(x) ? x : 0; };
+  const xdate = v => { if (v instanceof Date) return iso(v); if (typeof v === 'number' && v > 20000) return new Date(Math.round((v - 25569) * 864e5)).toISOString().slice(0, 10); return GR.toDate(v) || ''; };
+  const addD = (s, k) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + k); return iso(d); };
+  const days = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 864e5);
+  const nextYm = s => { const d = new Date(s.slice(0, 7) + '-01T00:00:00'); d.setMonth(d.getMonth() + 1); return iso(d).slice(0, 7); };
+  const fyEnd = s => { const y = +s.slice(0, 4), m = +s.slice(5, 7); return `${m >= 4 ? y + 1 : y}-03-31`; };
+  const money = v => '₹' + Math.round(+v || 0).toLocaleString('en-IN');
+  const pkey = b => b.g || K(b.party);
+  const COLS = {
+    d: ['date', 'bill date', 'invoice date', 'transaction date', 'doc date', 'voucher date', 'bill dt'],
+    no: ['ref no', 'ref', 'bill no', 'bill number', 'reference number', 'reference no', 'invoice number', 'invoice no', 'transaction', 'transaction no', 'vch no', 'voucher no', 'supplier invoice no', 'bill ref', 'bill'],
+    party: ['party s name', 'party name', 'party', 'vendor name', 'vendor', 'supplier name', 'supplier', 'name of party', 'ledger name', 'particulars', 'name'],
+    pend: ['pending amount', 'balance due', 'balance', 'outstanding', 'outstanding amount', 'pending', 'amount due', 'closing balance', 'due amount', 'pending amt'],
+    amt: ['opening amount', 'bill amount', 'amount', 'invoice amount', 'total', 'bill value'],
+    g: ['gstin', 'vendor gstin', 'party gstin', 'gstin uin', 'supplier gstin'],
+    due: ['due on', 'due date']
+  };
+  function head(rows) {
+    for (let r = 0; r < Math.min(rows.length, 40); r++) {
+      for (const two of [false, true]) {
+        const a = rows[r] || [], b = two ? rows[r + 1] || [] : [], L = Math.max(a.length, b.length);
+        const h = Array.from({ length: L }, (_, i) => P(`${a[i] ?? ''} ${two ? b[i] ?? '' : ''}`));
+        const ix = names => { for (const nm of names) { const k = h.indexOf(nm); if (k >= 0) return k; } return -1; };
+        const C = Object.fromEntries(Object.entries(COLS).map(([k, v]) => [k, ix(v)]));
+        if (C.pend < 0) C.pend = h.findIndex(x => /^(pending|balance due|outstanding)/.test(x));
+        if (C.pend >= 0 && C.party >= 0 && (C.no >= 0 || C.d >= 0)) return { r: r + (two ? 1 : 0), C };
+      }
+    }
+    return null;
+  }
+  // → { bills: [{ k, party, g, no, d, amt, pend }], skipped }
+  function read(sheets) {
+    const out = new Map(), skipped = { adv: 0, total: 0 }; let found = false;
+    for (const sh of sheets) {
+      const H = head(sh.rows || []); if (!H) continue; found = true; const C = H.C; let cur = '';
+      const get = (row, k) => C[k] >= 0 ? row[C[k]] : '';
+      for (let r = H.r + 1; r < sh.rows.length; r++) {
+        const row = sh.rows[r] || [], pt = String(get(row, 'party') ?? '').trim(), no = String(get(row, 'no') ?? '').trim(), d = xdate(get(row, 'd')), pv = get(row, 'pend');
+        if (/^(grand )?total|^sub ?total/i.test(pt) || /^(grand )?total/i.test(String(row[0] ?? '').trim())) { skipped.total++; continue; }
+        if (pt) cur = pt;
+        if (!no && !d) continue;                                     // party heading / sub-total row
+        if (/\bdr\b/i.test(String(pv))) { skipped.adv++; continue; }  // debit balance = advance to the supplier
+        const pend = Math.abs(n(pv)); if (!pend || !cur) continue;
+        const g = String(get(row, 'g') ?? '').trim().toUpperCase();
+        const b = { party: cur, g: /^\d{2}[A-Z0-9]{13}$/.test(g) ? g : '', no, d, amt: r2(Math.abs(n(get(row, 'amt')))), pend: r2(pend) };
+        b.k = K(cur) + '|' + (K(no) || d);
+        const ex = out.get(b.k); if (ex) ex.pend = r2(ex.pend + b.pend); else out.set(b.k, b);
+      }
+    }
+    return { found, bills: [...out.values()], skipped };
+  }
+  // ITC on the unpaid part, from the purchase registers saved in GST review (data saver: gmRange cache)
+  async function itcMap(cid, bills) {
+    const ds = bills.map(b => b.d).filter(Boolean).sort();
+    const from = (ds[0] || iso(addDays(new Date(), -730))).slice(0, 7) + '-01';
+    const r = await gmRange(cid, 'period,purchases', q => q.gte('period', from).order('period'));
+    const byNo = new Map();
+    (r.data || []).forEach(m => ((m.purchases || {}).rows || []).forEach(x => { if (x.cn || x.rc || x.na) return; const k = K(x.i); if (!k) return; (byNo.get(k) || byNo.set(k, []).get(k)).push(x); }));
+    return byNo;
+  }
+  function itcOf(b, byNo) {
+    const L = (byNo && byNo.get(K(b.no))) || [];
+    const pick = L.find(x => b.g && x.g === b.g) || L.find(x => K(x.n).slice(0, 8) && K(x.n).slice(0, 8) === K(b.party).slice(0, 8)) || (L.length === 1 ? L[0] : null);
+    if (pick) { const tax = Math.abs((+pick.ig || 0) + (+pick.cg || 0) + (+pick.sg || 0) + (+pick.cs || 0)), v = Math.abs(+pick.v || 0) || Math.abs(+pick.t || 0) + tax;
+      return { itc: r2(tax * (v ? Math.min(1, b.pend / v) : 1)), est: false, g2: pick.g }; }
+    return { itc: r2(b.pend * 18 / 118), est: true };
+  }
+  function calc(D, byNo) {
+    const A = D.as_on || today(), msme = D.msme || {}, marks = D.marks || {};
+    return (D.bills || []).map(b => {
+      const d180 = b.d ? addD(b.d, 180) : '', mk = msme[pkey(b)] || msme[K(b.party)] || {};
+      const isM = (mk.cat === 'micro' || mk.cat === 'small') && mk.act !== 'trd', mdays = isM ? Math.min(45, Math.max(1, +mk.days || 15)) : 0, mDue = isM && b.d ? addD(b.d, mdays) : '';
+      const I = itcOf(b, byNo);
+      return { ...b, ...I, age: b.d ? days(b.d, A) : null, d180, revYm: d180 ? nextYm(d180) : '', mark: marks[b.k] || null, isM, mk, mdays, mDue,
+        st180: !b.d ? '' : A > d180 ? 'over' : days(A, d180) <= 30 ? 'soon' : '', stM: !mDue ? '' : A > mDue ? 'over' : days(A, mDue) <= 7 ? 'soon' : '', fyE: b.d ? fyEnd(b.d) : '' };
+    });
+  }
+  const reclaimList = D => Object.entries(D.marks || {}).filter(([, m]) => m.rev && m.gone && !m.recl).map(([k, m]) => ({ k, ...m }));
+
+  const S = { cid: '', f: '', D: null, rows: [], miss: false };
+  const FL = [['over180', 'Over 180 days', x => x.st180 === 'over' && !x.mark], ['soon180', 'Crossing 180 days in 30 days', x => x.st180 === 'soon'], ['rev', 'Reversed (waiting for payment)', x => !!x.mark],
+    ['mover', 'MSME overdue', x => x.stM === 'over'], ['msoon', 'MSME due in 7 days', x => x.stM === 'soon'], ['all', 'All unpaid bills', () => true]];
+  async function load() {
+    S.miss = false; S.D = null; S.rows = [];
+    if (!S.cid) return;
+    const r = await safe(sb.from('payables').select('client_id,as_on,file,bills,msme,marks,updated_at,updated_by').eq('client_id', S.cid).maybeSingle());
+    if (r.error) { S.miss = /payables|relation|does not exist|schema cache/i.test(r.error.message || ''); if (!S.miss) throw r.error; return; }
+    S.D = r.data || { client_id: S.cid, as_on: null, bills: [], msme: {}, marks: {} };
+    S.D.msme = S.D.msme || {}; S.D.marks = S.D.marks || {};
+    const byNo = S.D.bills.length ? await itcMap(S.cid, S.D.bills).catch(() => new Map()) : new Map();
+    S.rows = calc(S.D, byNo);
+  }
+  async function saveD(patch) {
+    const rec = { client_id: S.cid, ...patch };
+    const r = await safe(sb.from('payables').upsert(rec, { onConflict: 'client_id' }).select('client_id,updated_at').single());
+    if (r.error) throw r.error;
+    Object.assign(S.D, patch);
+  }
+  const pick = accept => new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => res(i.files[0]); i.click(); });
+  async function upload(redraw) {
+    const f = await pick('.xlsx,.xls,.csv'); if (!f) return;
+    let shs; try { shs = await readSheets(f); } catch (e) { toast('Could not read the file: ' + friendly(e), true); return; }
+    const R = read(shs);
+    if (!R.found) { toast('No outstanding-payables columns found (party / supplier, bill no or date, pending amount / balance due). Export Outstandings → Payables from Tally, or Payables / AP ageing from Zoho Books.', true); return; }
+    if (!R.bills.length) { toast('The report has no unpaid bills', true); return; }
+    modal('Outstanding payables', `<p class="small" style="margin-top:0"><b>${esc(f.name)}</b> — ${R.bills.length} unpaid bill${R.bills.length > 1 ? 's' : ''} from ${new Set(R.bills.map(b => b.party)).size} supplier(s), total ${money(R.bills.reduce((a, b) => a + b.pend, 0))}${R.skipped.adv ? ` · ${R.skipped.adv} advance (Dr) line(s) left out` : ''}.</p>
+      <label>Outstanding as on<input type="date" name="ason" value="${today()}" max="${today()}"></label>
+      <p class="muted small">Use the date the report was taken (usually today). It replaces the earlier report for this client; bills you marked "reversed" that are no longer unpaid move to <b>Paid — reclaim ITC</b>.</p>`, {
+      saveText: 'Save', onSave: async el => {
+        const ason = fv(el, 'ason') || today(), keys = new Set(R.bills.map(b => b.k)), marks = { ...(S.D.marks || {}) };
+        Object.entries(marks).forEach(([k, m]) => { if (m.rev && !keys.has(k) && !m.gone) marks[k] = { ...m, gone: ason }; if (m.gone && keys.has(k)) { const { gone, ...rest } = m; marks[k] = rest; } });
+        await saveD({ as_on: ason, file: f.name, bills: R.bills, marks });
+        toast(`Saved ${R.bills.length} unpaid bills as on ${fmtDate(ason)}`); await load(); redraw();
+      } });
+  }
+  function msmeDialog(redraw) {
+    const parties = new Map(); S.rows.forEach(b => { const k = pkey(b); if (!parties.has(k)) parties.set(k, { k, party: b.party, g: b.g || b.g2 || '', pend: 0 }); parties.get(k).pend += b.pend; });
+    Object.entries(S.D.msme || {}).forEach(([k, m]) => { if (!parties.has(k)) parties.set(k, { k, party: m.party || k, g: m.g || '', pend: 0 }); });
+    const L = [...parties.values()].sort((a, b) => a.party.localeCompare(b.party)), M = S.D.msme || {};
+    const sel = (nm, v, o) => `<select data-m="${nm}">${o.map(([x, l]) => `<option value="${x}" ${v === x ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const m = modal('MSME suppliers', `<p class="small muted" style="margin-top:0">Mark suppliers registered on Udyam as Micro or Small. Sec 43B(h) applies to Micro and Small <b>manufacturers and service providers</b> (not traders, not Medium). Payment due: 15 days from the bill, or the days in a written agreement (up to 45). Check the supplier's Udyam certificate.</p>
+      <div class="table-wrap" style="max-height:55vh"><table class="small"><thead><tr><th>Supplier</th><th>Category</th><th>Activity</th><th>Agreed days</th><th>Udyam no</th></tr></thead><tbody>
+      ${L.map(p => { const x = M[p.k] || {}; return `<tr data-pk="${esc(p.k)}" data-pn="${esc(p.party)}" data-pg="${esc(p.g)}"><td class="wrap"><b>${esc(p.party)}</b><div class="muted tiny">${esc(p.g || '')}${p.pend ? ' · unpaid ' + money(p.pend) : ''}</div></td>
+        <td>${sel('cat', x.cat || '', [['', 'Not MSME'], ['micro', 'Micro'], ['small', 'Small'], ['medium', 'Medium']])}</td>
+        <td>${sel('act', x.act || 'mfg', [['mfg', 'Manufacturer'], ['svc', 'Services'], ['trd', 'Trader']])}</td>
+        <td><input data-m="days" type="number" min="1" max="45" placeholder="15" value="${x.days || ''}" style="width:70px"></td>
+        <td><input data-m="udyam" value="${esc(x.udyam || '')}" placeholder="UDYAM-TN-00-0000000" style="width:180px"></td></tr>`; }).join('') || '<tr><td colspan="5" class="muted">Upload the outstanding report first.</td></tr>'}</tbody></table></div>`, {
+      wide: true, saveText: 'Save', onSave: async el => {
+        const out = {};
+        $$('tr[data-pk]', el).forEach(tr => { const v = k => ($(`[data-m="${k}"]`, tr) || {}).value || ''; const cat = v('cat'), days2 = Math.min(45, +v('days') || 0);
+          if (cat || v('udyam')) out[tr.dataset.pk] = { party: tr.dataset.pn, g: tr.dataset.pg, cat, act: v('act'), ...(days2 ? { days: days2 } : {}), ...(v('udyam') ? { udyam: v('udyam').trim().toUpperCase() } : {}) }; });
+        await saveD({ msme: out }); toast('MSME suppliers saved'); await load(); redraw();
+      } });
+    return m;
+  }
+  async function excel() {
+    const X = await loadXlsx(), wb = X.utils.book_new(), c = clientById(S.cid) || {};
+    const st = x => x.mark ? `Reversed in ${monthLabel(x.mark.rev)}` : x.st180 === 'over' ? 'Over 180 days — reverse ITC' : x.st180 === 'soon' ? 'Crosses 180 days within 30 days' : '';
+    const aoa = [['Supplier', 'GSTIN', 'MSME', 'Bill no', 'Bill date', 'Age (days)', 'Pending amount', 'ITC on pending', 'ITC estimated?', '180 days on', 'Reverse in GSTR-3B of', '180-day status', 'MSME pay by', 'MSME status', 'Expense allowed (43B(h))']];
+    S.rows.slice().sort((a, b) => (a.d || '').localeCompare(b.d || '')).forEach(x => aoa.push([x.party, x.g || x.g2 || '', x.isM ? `${x.mk.cat} · ${x.mdays} days` : '', x.no, x.d, x.age, x.pend, x.itc, x.est ? 'Yes (18/118)' : '',
+      x.d180, x.revYm ? monthLabel(x.revYm) : '', st(x), x.mDue || '', x.stM === 'over' ? 'Overdue' : x.stM === 'soon' ? 'Due within 7 days' : '', x.isM ? (x.stM === 'over' ? `Only when paid — unpaid on ${x.fyE} → not allowed for that year` : 'Yes if paid by ' + x.mDue) : '']));
+    const ws = X.utils.aoa_to_sheet(aoa); ws['!cols'] = [30, 17, 14, 16, 11, 9, 13, 13, 12, 11, 16, 26, 12, 16, 40].map(w => ({ wch: w })); X.utils.book_append_sheet(wb, ws, 'Unpaid bills');
+    const rc = reclaimList(S.D); if (rc.length) X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['Supplier', 'Bill no', 'Bill date', 'ITC reversed', 'Reversed in', 'Paid by (report date)'], ...rc.map(m => [m.party, m.no, m.d, m.itc, monthLabel(m.rev), m.gone])]), 'Paid - reclaim ITC');
+    X.writeFile(wb, `${(c.client_code || c.name || 'client').replace(/[^\w-]+/g, '_')}_payables_180d_MSME_${S.D.as_on || today()}.xlsx`);
+  }
+  function draw(v) {
+    const box = $('#payBody', v); if (!box) return;
+    if (S.miss) { box.innerHTML = '<div class="card"><p class="note warn">Run <b>update-payables-v127.sql</b> in Supabase (SQL editor) once, then reload this page.</p></div>'; return; }
+    if (!S.cid) { box.innerHTML = '<div class="card"><p class="muted">No clients.</p></div>'; return; }
+    const D = S.D, rows = S.rows, rc = reclaimList(D), A = D.as_on;
+    const sum = (L, k) => L.reduce((a, x) => a + (+x[k] || 0), 0), F = Object.fromEntries(FL.map(([k, , fn]) => [k, rows.filter(fn)]));
+    if (!FL.some(f => f[0] === S.f) && S.f !== 'recl') S.f = ['over180', 'mover', 'soon180', 'msoon'].find(k => F[k].length) || (rc.length ? 'recl' : 'all');
+    const tile = (k, cls, label, nn, sub) => `<button class="mini ${cls} ${S.f === k ? 'on' : ''}" data-pf="${k}" style="text-align:left;cursor:pointer"><span>${label}</span><b>${nn}</b><small>${sub}</small></button>`;
+    const L = S.f === 'recl' ? [] : F[S.f] || [];
+    box.innerHTML = !D.bills.length ? `<div class="card"><h3>Upload the outstanding payables report</h3>
+        <ol class="small"><li><b>Tally Prime:</b> Display More Reports → Statements of Accounts → Outstandings → <b>Payables</b> → Export (Excel). Bill-wise details must be on for the suppliers.</li>
+        <li><b>Zoho Books:</b> Reports → Payables → <b>AP Ageing Details</b> (or Bill Details, status Open) → Export (XLSX / CSV).</li>
+        <li>Then mark the <b>MSME suppliers</b> (Udyam Micro / Small).</li></ol>
+        <p class="muted small">ITC on each unpaid bill is taken from the purchase registers saved in GST review. Nothing is changed in Tally or on the GST portal.</p>
+        <button class="btn primary" data-pup>Upload outstanding report</button>${Object.keys(D.msme || {}).length ? ' <button class="btn" data-pmsme>MSME suppliers</button>' : ''}</div>`
+      : `<p class="muted small" style="margin:0 0 10px">Unpaid bills as on <b>${fmtDate(A)}</b> · ${esc(D.file || '')} · ${rows.length} bills · ${money(sum(rows, 'pend'))} · ${rows.filter(x => x.isM).length} to MSME suppliers${rows.some(x => x.est) ? ` · <span class="warn-t">${rows.filter(x => x.est).length} bill(s) not found in purchase registers — ITC estimated at 18/118</span>` : ''}</p>
+      <div class="bento-stats card stats4" style="margin-bottom:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+        ${tile('over180', 'red', 'Over 180 days — reverse ITC', F.over180.length, 'ITC ' + money(sum(F.over180, 'itc')))}
+        ${tile('soon180', 'amber', 'Cross 180 days in 30 days', F.soon180.length, 'ITC ' + money(sum(F.soon180, 'itc')))}
+        ${tile('mover', 'red', 'MSME overdue (43B(h))', F.mover.length, money(sum(F.mover, 'pend')) + ' at risk')}
+        ${tile('msoon', 'amber', 'MSME due in 7 days', F.msoon.length, money(sum(F.msoon, 'pend')))}
+        ${tile('rev', 'blue', 'Reversed, not yet paid', F.rev.length, 'ITC ' + money(sum(F.rev, 'itc')))}
+        ${tile('recl', 'green', 'Paid — reclaim ITC', rc.length, 'ITC ' + money(sum(rc, 'itc')))}</div>
+      <div class="card"><div class="rc-f" role="tablist" style="margin-top:0">${FL.map(([k, l]) => `<button class="rc-fb ${S.f === k ? 'on' : ''}" data-pf="${k}">${l} · ${F[k].length}</button>`).join('')}<button class="rc-fb ${S.f === 'recl' ? 'on' : ''}" data-pf="recl">Paid — reclaim · ${rc.length}</button></div>
+        <p class="muted small" style="margin:0 0 8px">${{ over180: 'Unpaid more than 180 days from the bill date: reverse the ITC (with interest) in GSTR-3B 4(B)(2) of the month after the 180 days end. Click "Mark reversed" once it is in the 3B.',
+          soon180: 'Pay these soon to avoid reversing ITC.', rev: 'ITC reversed — when paid (the bill drops off a later report) it moves to "Paid — reclaim".',
+          mover: 'MSME supplier not paid within 15 days (or the agreed days, max 45). The expense is allowed only in the year it is paid (Sec 43B(h)) — if unpaid on 31 March it is added back for that year. Interest under the MSMED Act may also be due.',
+          msoon: 'Pay these MSME bills in the next 7 days.', all: 'Every unpaid bill in the report.', recl: 'Bills reversed earlier and now paid: reclaim the ITC in GSTR-3B 4(A)(5) and show it in 4(D)(1). Click "Reclaimed" once done.' }[S.f]}</p>
+        ${S.f === 'recl' ? (rc.length ? `<div class="table-wrap"><table class="small"><thead><tr><th>Supplier</th><th>Bill</th><th class="num">ITC</th><th>Reversed in</th><th>Paid by</th><th></th></tr></thead><tbody>
+            ${rc.map(m => `<tr><td class="wrap">${esc(m.party)}</td><td>${esc(m.no || '')}<div class="muted tiny">${m.d ? fmtDate(m.d) : ''}</div></td><td class="num">${money(m.itc)}</td><td>${monthLabel(m.rev)}</td><td>${fmtDate(m.gone)}</td>
+              <td class="row-btns"><button class="btn sm primary" data-precl="${esc(m.k)}">Reclaimed in ${monthLabel(prevMonth() > m.rev ? prevMonth() : nextYm(m.rev))}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty small">Nothing to reclaim.</div>')
+        : L.length ? `<div class="table-wrap"><table class="small"><thead><tr><th>Supplier</th><th>Bill</th><th class="num">Age</th><th class="num">Unpaid</th><th class="num">ITC on unpaid</th><th>180 days</th><th>MSME pay by</th><th></th></tr></thead><tbody>
+            ${L.slice().sort((a, b) => (a.d || '').localeCompare(b.d || '')).slice(0, 400).map(x => `<tr><td class="wrap"><b>${esc(x.party)}</b>${x.isM ? ` <span class="chip ${x.stM === 'over' ? 'red' : 'blue'} small">MSME ${esc(x.mk.cat)}</span>` : ''}<div class="muted tiny">${esc(x.g || x.g2 || '')}</div></td>
+              <td>${esc(x.no || '—')}<div class="muted tiny">${x.d ? fmtDate(x.d) : 'no date'}</div></td><td class="num ${x.age > 180 ? 'late' : ''}">${x.age ?? '—'}</td><td class="num">${money(x.pend)}</td>
+              <td class="num">${money(x.itc)}${x.est ? '<div class="muted tiny" title="Bill not found in the purchase registers saved in GST review — estimated at 18/118">est.</div>' : ''}</td>
+              <td class="${x.st180 === 'over' ? 'late' : x.st180 === 'soon' ? 'warn-t' : ''}">${x.d180 ? fmtDate(x.d180) : '—'}${x.st180 === 'over' && !x.mark ? `<div class="tiny">reverse in 3B ${monthLabel(x.revYm)}${prevMonth() > x.revYm ? ' (late)' : ''}</div>` : ''}${x.mark ? `<div class="tiny ok-t">reversed in ${monthLabel(x.mark.rev)}</div>` : ''}</td>
+              <td class="${x.stM === 'over' ? 'late' : x.stM === 'soon' ? 'warn-t' : ''}">${x.mDue ? fmtDate(x.mDue) : '—'}${x.mDue ? `<div class="muted tiny">${x.mdays} days</div>` : ''}</td>
+              <td class="row-btns">${x.st180 === 'over' || x.mark ? (x.mark ? `<button class="btn sm ghost" data-punrev="${esc(x.k)}">Undo</button>` : `<button class="btn sm" data-prev="${esc(x.k)}">Mark reversed</button>`) : ''}</td></tr>`).join('')}</tbody></table></div>${L.length > 400 ? `<p class="muted small">Showing 400 of ${L.length} — download the Excel for all.</p>` : ''}`
+        : '<div class="empty small">Nothing here.</div>'}
+      </div>`;
+  }
+  async function view(v) {
+    const list = clients.filter(c => c.active !== false).sort((a, b) => a.name.localeCompare(b.name));
+    if (!S.cid || !list.some(c => c.id === S.cid)) S.cid = (list.find(c => c.gstin) || list[0] || {}).id || '';
+    v.innerHTML = `<div id="payPage"><div class="page-head"><h2>Payables — 180-day ITC &amp; MSME</h2><span class="spacer"></span></div>
+      <div class="toolbar" style="flex-wrap:wrap;gap:8px"><label>Client<select id="payC">${opts(list, S.cid, c => cLabel(c) + (c.gstin ? ' · ' + c.gstin : ''), c => c.id)}</select></label>
+        <span class="spacer"></span><button class="btn" data-pmsme>MSME suppliers</button><button class="btn" data-pxl>Download Excel</button><button class="btn primary" data-pup>Upload outstanding report</button></div>
+      <div id="payBody" style="margin-top:12px"><div class="loading">Loading…</div></div></div>`;
+    const redraw = () => draw(v);
+    $('#payC', v).onchange = async e => { S.cid = e.target.value; S.f = ''; $('#payBody', v).innerHTML = '<div class="loading">Loading…</div>'; try { await load(); } catch (err) { toast(friendly(err), true); } redraw(); };
+    $('#payPage', v).onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+      try {
+        if (d.pf) { S.f = d.pf; redraw(); return; }
+        if ('pup' in d) { if (S.miss) return toast('Run update-payables-v127.sql in Supabase first', true); await upload(redraw); return; }
+        if ('pmsme' in d) { if (S.miss) return toast('Run update-payables-v127.sql in Supabase first', true); msmeDialog(redraw); return; }
+        if ('pxl' in d) { if (!S.D || !S.D.bills.length) return toast('Upload the outstanding report first', true); await excel(); return; }
+        if (d.prev) { const x = S.rows.find(r => r.k === d.prev); if (!x) return;
+          const ym = prompt(`ITC ${money(x.itc)} on ${x.party} bill ${x.no || ''} — reversed in the GSTR-3B of which month? (YYYY-MM)`, prevMonth() > x.revYm ? prevMonth() : x.revYm); if (!ym) return;
+          if (!/^\d{4}-\d{2}$/.test(ym.trim())) return toast('Type the month as YYYY-MM, e.g. 2026-10', true);
+          await saveD({ marks: { ...S.D.marks, [x.k]: { rev: ym.trim(), itc: x.itc, party: x.party, no: x.no, d: x.d, at: new Date().toISOString(), by: me.id } } }); await load(); redraw(); toast('Marked as reversed'); return; }
+        if (d.punrev) { const mk = { ...S.D.marks }; delete mk[d.punrev]; await saveD({ marks: mk }); await load(); redraw(); return; }
+        if (d.precl) { const m0 = S.D.marks[d.precl]; if (!m0) return; const ym = prompt('Reclaimed in the GSTR-3B of which month? (YYYY-MM)', prevMonth()); if (!ym) return;
+          if (!/^\d{4}-\d{2}$/.test(ym.trim())) return toast('Type the month as YYYY-MM', true);
+          await saveD({ marks: { ...S.D.marks, [d.precl]: { ...m0, recl: ym.trim(), recl_at: new Date().toISOString() } } }); await load(); redraw(); toast('Marked as reclaimed'); return; }
+      } catch (err) { toast(friendly(err), true); }
+    };
+    try { await load(); } catch (err) { toast(friendly(err), true); }
+    redraw();
+  }
+  // GST review → GSTR-3B step 3: what the 180-day rule needs in this month's 3B
+  async function note3b(c, ym) {
+    const r = await safe(sb.from('payables').select('as_on,bills,marks').eq('client_id', c.id).maybeSingle());
+    if (r.error || !r.data || !(r.data.bills || []).length) return '';
+    const D = { ...r.data, msme: {} }, byNo = await itcMap(c.id, D.bills).catch(() => new Map()), rows = calc(D, byNo);
+    const due = rows.filter(x => x.st180 === 'over' && !x.mark && x.revYm <= ym), recl = reclaimList(D);
+    const s = L => money(L.reduce((a, x) => a + (+x.itc || 0), 0));
+    return (due.length ? `<p class="note warn small" style="margin:0 0 8px"><b>180-day rule:</b> ${due.length} bill${due.length > 1 ? 's' : ''} unpaid over 180 days (payables as on ${fmtDate(D.as_on)}) — reverse ITC ${s(due)} in this GSTR-3B, 4(B)(2), with interest. Enter it under Reversal &amp; ledger balances. <button class="link small" data-payopen="${c.id}">Open payables</button></p>` : '')
+      + (recl.length ? `<p class="note small ok-t" style="margin:0 0 8px"><b>Paid after reversal:</b> ${recl.length} bill${recl.length > 1 ? 's' : ''} — ITC ${s(recl)} can be reclaimed (4(A)(5) and 4(D)(1)). <button class="link small" data-payopen="${c.id}">Open payables</button></p>` : '');
+  }
+  return { view, note3b, read, calc, itcOf, S };
 })();
 
 const BK = (() => {
@@ -10413,6 +10651,7 @@ const BK = (() => {
   return { view, S, fyMonths, behind, mstate };
 })();
 VIEWS.books = v => BK.view(v);
+VIEWS.payables = v => PAY.view(v);   // v127
 
 VIEWS.renewals = async v => {
   const r = await safe(sb.from('renewals').select('*').order('expires_on', { ascending: true, nullsFirst: false }).limit(5000));
@@ -15010,6 +15249,6 @@ const GAME = {
   }
 };
 
-window.__tracker = { EINV, TSHARE, autoSendAfterAck, REV, draft3b, R42, ADDON_PDF, RULES, gstr1FromApi, GAME, ACK, dashTabs, AUDIT, IDLE, clientProblems, HEALTH, HELP, noticeLetter, BANK, bankReadFile, TDSW, MCA, BILL, parseMcaSheets, mcaPlanAll, fillGstWorkings, G1, GR, RECO, gstr3bFromApi, periodToMonth, strongPassword, periodFor, dueDateFor, parseCSV, toCSV, gstLateFee, gstInterest, tdsCalc, rocCalc, monthsSpan, tdsDepositDue, g1json, clientReportHtml, clientReportMsg, rnStage, anyDate, parseRenewalRows, gstPayDue, tdsPayDue, advInstalment, advCurrent, advDue, recurringPlan, taxMsg, addMonths, fyEndOf, obProgress, rnKind };
+window.__tracker = { EINV, TSHARE, PAY, autoSendAfterAck, REV, draft3b, R42, ADDON_PDF, RULES, gstr1FromApi, GAME, ACK, dashTabs, AUDIT, IDLE, clientProblems, HEALTH, HELP, noticeLetter, BANK, bankReadFile, TDSW, MCA, BILL, parseMcaSheets, mcaPlanAll, fillGstWorkings, G1, GR, RECO, gstr3bFromApi, periodToMonth, strongPassword, periodFor, dueDateFor, parseCSV, toCSV, gstLateFee, gstInterest, tdsCalc, rocCalc, monthsSpan, tdsDepositDue, g1json, clientReportHtml, clientReportMsg, rnStage, anyDate, parseRenewalRows, gstPayDue, tdsPayDue, advInstalment, advCurrent, advDue, recurringPlan, taxMsg, addMonths, fyEndOf, obProgress, rnKind };
 start();
 })();
