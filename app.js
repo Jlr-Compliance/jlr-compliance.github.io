@@ -1889,7 +1889,8 @@ const YR = (() => {
   function taxes(o) {
     let t = 0, ig = 0, cg = 0, sg = 0, cs = 0, rt = null; const items = o.itms || o.items;
     if (Array.isArray(items) && items.length) items.forEach(it => { const x = it.itm_det || it; t += n(x.txval); ig += n(x.iamt); cg += n(x.camt); sg += n(x.samt); cs += n(x.csamt); if (rt == null && x.rt != null) rt = +x.rt; });
-    else { t = n(o.txval); ig = n(o.iamt); cg = n(o.camt); sg = n(o.samt); cs = n(o.csamt); rt = o.rt != null ? +o.rt : null; }
+    else { const v = (a, b) => n(o[a] != null ? o[a] : o[b]);   // v131: the portal page's own GSTR-1 list (processedInvoice) has invtxval / inviamt / invcamt / invsamt / invcsamt
+      t = v('txval', 'invtxval'); ig = v('iamt', 'inviamt'); cg = v('camt', 'invcamt'); sg = v('samt', 'invsamt'); cs = v('csamt', 'invcsamt'); rt = o.rt != null ? +o.rt : null; }
     return { t: r2(t), ig: r2(ig), cg: r2(cg), sg: r2(sg), cs: r2(cs), rt };
   }
   // any GSTR-1 / GSTR-2A section (portal view call or official JSON) → flat rows
@@ -9944,7 +9945,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v130';
+const APP_VER = 'jlr-shell-v131';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
