@@ -9920,7 +9920,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v128';
+const APP_VER = 'jlr-shell-v129';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -10041,7 +10041,8 @@ const TALLY = (() => {
   const xe = s => String(s ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   // Tally sometimes sends control characters as &#4; — XML parsers refuse them
   const clean = t => String(t || '').replace(/&#(x[0-9a-f]+|\d+);/gi, (m, n) => { const c = n[0].toLowerCase() === 'x' ? parseInt(n.slice(1), 16) : +n; return c < 32 && ![9, 10, 13].includes(c) ? '' : m; })
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+    .replace(/<(\/?)([A-Za-z_][\w.-]*):(?=[A-Za-z_])/g, '<$1$2_');   // v129: Tally custom fields come as <UDF:…> without a namespace — strict XML refuses them (FG PHARMA, Nov 2026)
   function parse(t) {
     const d = new DOMParser().parseFromString(clean(t), 'text/xml');
     if (d.getElementsByTagName('parsererror').length) throw new Error('Tally sent an answer that could not be read');
