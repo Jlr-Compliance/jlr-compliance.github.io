@@ -10159,7 +10159,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v137';
+const APP_VER = 'jlr-shell-v138';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -11867,6 +11867,9 @@ const g1json = (() => {
     // HSN (Table 12, B2B and B2C split)
     const hb = [], hc = [];
     Object.entries(sm.hsn).forEach(([k, h]) => { const [tab, code, rate, uqc] = k.split('|');
+      // v138: the portal rejects the whole file ("File could not be uploaded … validate against the template") for a blank HSN or a goods HSN without a unit
+      if (!/^\d{4,8}$/.test(code)) errors.push(`HSN summary (${tab}, ${rate}%): HSN / SAC missing — GSTR-1 entry → HSN tab: HSN from Tally (live), or type it`);
+      else if (!/^99/.test(code) && (!uqc || uqc === 'NA')) errors.push(`HSN ${code} (${tab}, ${rate}%): goods need a unit (UQC) — set it in the HSN tab`);
       const e = { hsn_sc: code, desc: h.desc || '', uqc: uqc || 'NA', qty: r2(h.q), rt: +rate, txval: r2(h.t), iamt: r2(h.ig), camt: r2(h.cg), samt: r2(h.sg), csamt: r2(h.cs) };
       (tab === 'B2B' ? hb : hc).push(e); });
     if (hb.length || hc.length) out.hsn = { ...(hb.length ? { hsn_b2b: hb.map((e, i) => ({ ...e, num: i + 1 })) } : {}), ...(hc.length ? { hsn_b2c: hc.map((e, i) => ({ ...e, num: i + 1 })) } : {}) };
