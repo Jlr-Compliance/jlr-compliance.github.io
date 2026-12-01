@@ -7977,6 +7977,7 @@ VIEWS.gst = async v => {
     X.utils.book_append_sheet(wb, ws, kind === 'sales' ? 'Sales' : 'Purchases');
     const f = new File([X.write(wb, { type: 'array', bookType: 'xlsx' })], `Tally - ${company} - ${kind === 'sales' ? 'Sales' : 'Purchases'} ${monthLabel(grMonth)}.xlsx`, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     f.src = 'tally';
+    if (kind === 'sales') f.items = new Map(L.filter(r => r.items && r.items.length).map(r => [(r.ty === 'Credit Note' ? 'C|' : 'I|') + String(r.no).toUpperCase(), r.items]));   // v132: HSN from Tally stock items
     return kind === 'sales' ? salesToG1(f) : upload('purchases', f);
   }
   // sales file → GSTR-1 entry (check there, Save pushes it to the draft GSTR-3B)
@@ -7988,7 +7989,8 @@ VIEWS.gst = async v => {
     if (!res.lines.length && res.skipped.month && res.skipped.month.n && confirm(`All ${res.skipped.month.n} lines are dated outside ${mLabel}. Load them anyway?`))
       res = SALESIN.read(sheets, { drafts: res.skipped.draft ? res.skipped.draft.n === 0 : true });
     if (!res.lines.length) { toast(res.error || 'No sales lines found in this file', true); return false; }
-    if (f.src === 'tally') res.lines.forEach(l => { l.src = 'tally'; });   // v128: Tally vouchers carry no HSN / original invoice no — like portal lines
+    if (f.src === 'tally') res.lines.forEach(l => { l.src = 'tally'; });
+    if (f.items && f.items.size) res.lines = SALESIN.splitByItems(res.lines, f.items);   // v132: HSN, quantity and unit from Tally stock items   // v128: Tally vouchers carry no HSN / original invoice no — like portal lines
     await loadClientRules(c.id).catch(() => {});
     const RS = RULES.applySales(res.lines, grRules); res.lines = RS.lines; res.fileTax = GR.r2(res.fileTax - RS.leftTax);
     const C = G1.calcSales(res.lines, String(c.gstin || '').slice(0, 2), c.gstin).filter(o => o.x);
@@ -8575,7 +8577,7 @@ const G1 = (() => {
       if (x.table === 'B2CS') { const k = x.st + '|' + n(r.rate); add(b2cs[k] = b2cs[k] || Z(), x); }
       if (x.table === 'NIL') { const k = (x.inter ? 'Inter' : 'Intra') + '|' + (has(r.gstin) ? 'Reg' : 'Unreg') + '|' + r.nil; t8[k] = r2((t8[k] || 0) + x.amt); }
       const tab = ['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C';
-      const uqc = /^99/.test(String(r.hsn)) ? 'NA' : (r.uqc || 'NA'), rate = has(r.nil) ? 0 : n(r.rate), k = [tab, String(r.hsn).trim(), rate, uqc].join('|');
+      const hs = String(r.hsn ?? '').trim(), uqc = /^99/.test(hs) ? 'NA' : (r.uqc || 'NA'), rate = has(r.nil) ? 0 : n(r.rate), k = [tab, hs, rate, uqc].join('|');   // v132: no "undefined"
       const h = hsn[k] = hsn[k] || { ...Z(), q: 0 }; add(h, x, x.sign); h.q = r2(h.q + x.sign * n(r.qty));
     });
     A.filter(o => o.x && o.x.ok).forEach(({ x }) => add(T(x.table), x));
@@ -8714,12 +8716,32 @@ const SALESIN = (() => {
   const has = v => v !== undefined && v !== null && String(v).trim() !== '';
   const xdate = v => { if (typeof v === 'number' && v > 20000) { const d = new Date(Math.round((v - 25569) * 864e5)); return d.toISOString().slice(0, 10); } return GR.toDate(v); };
   const UQC_ALIAS = { NO: 'NOS', NOS: 'NOS', NUMBER: 'NOS', NUMBERS: 'NOS', UNIT: 'UNT', UNITS: 'UNT', PC: 'PCS', PCS: 'PCS', PIECE: 'PCS', PIECES: 'PCS', KG: 'KGS', KGS: 'KGS',
-    G: 'GMS', GM: 'GMS', GMS: 'GMS', L: 'LTR', LTR: 'LTR', LITRE: 'LTR', LITER: 'LTR', ML: 'MLT', M: 'MTR', MTR: 'MTR', METER: 'MTR', METRE: 'MTR', BOX: 'BOX', SET: 'SET', DOZ: 'DOZ', DOZEN: 'DOZ', PAIR: 'PRS' };
+    G: 'GMS', GM: 'GMS', GMS: 'GMS', L: 'LTR', LTR: 'LTR', LITRE: 'LTR', LITER: 'LTR', ML: 'MLT', M: 'MTR', MTR: 'MTR', METER: 'MTR', METRE: 'MTR', BOX: 'BOX', SET: 'SET', DOZ: 'DOZ', DOZEN: 'DOZ', PAIR: 'PRS',
+    TUBE: 'TUB', TUBES: 'TUB', TUB: 'TUB', TAB: 'TBS', TABS: 'TBS', TABLET: 'TBS', TABLETS: 'TBS', BOTTLE: 'BTL', BOTTLES: 'BTL', BTL: 'BTL', BTLS: 'BTL', BAG: 'BAG', BAGS: 'BAG', CARTON: 'CTN', CARTONS: 'CTN', CTN: 'CTN', PACK: 'PAC', PACKS: 'PAC', PKT: 'PAC', PACKET: 'PAC', ROLL: 'ROL', ROLLS: 'ROL', VIAL: 'NOS', VIALS: 'NOS', CAN: 'CAN', CANS: 'CAN', JAR: 'NOS', BOXES: 'BOX', SETS: 'SET', MTRS: 'MTR', LTRS: 'LTR', KILO: 'KGS', TON: 'TON', TONNE: 'TON', MT: 'MTS', QTL: 'QTL', QUINTAL: 'QTL', SQFT: 'SQF', SQM: 'SQM' };
   const uqcOf = u => { const k = String(u || '').trim().toUpperCase().replace(/\.$/, ''); const c = UQC_ALIAS[k] || k; return G1L.uqc.includes(c) && c !== 'OTH' ? c : ''; };
   const stateOf = code => (G1L.states.find(s => s[0] === String(code).padStart(2, '0')) || [])[1] || '';
   const RATES = [0, 0.25, 3, 5, 12, 18, 28, 40];
   const nearRate = p => RATES.reduce((b, r) => Math.abs(r - p) < Math.abs(b - p) ? r : b, RATES[0]);
 
+  // ---- v132: Tally stock items → one line per HSN + unit (taxable shared out in proportion to the item amounts) ----
+  function splitByItems(lines, items) {
+    const out = [];
+    lines.forEach(l => {
+      const I = items.get((l.ty === 'Credit Note' ? 'C|' : 'I|') + String(l.no).toUpperCase());
+      if (!I || !I.length || l.hsn) { out.push(l); return; }
+      const g = new Map();
+      I.forEach(x => { const u = uqcOf(x.u) || (x.u ? 'OTH' : ''), k = x.hsn + '|' + u; const a = g.get(k) || { hsn: x.hsn, u, q: 0, amt: 0 }; a.q += x.q; a.amt += x.amt; g.set(k, a); });
+      const G = [...g.values()], tot = G.reduce((s, a) => s + a.amt, 0);
+      let left = l.tx;
+      G.forEach((a, i) => {
+        const tx = i === G.length - 1 ? r2(left) : r2(tot ? l.tx * a.amt / tot : l.tx / G.length); left = r2(left - tx);
+        const o = { ...l, tx }; if (a.hsn) o.hsn = a.hsn;
+        if (a.q && !/^99/.test(a.hsn)) { o.qty = r2(a.q); if (a.u) o.uqc = a.u; }
+        out.push(o);
+      });
+    });
+    return out;
+  }
   // ---- Zoho export ----
   const isZoho = rows => { const h = (rows[0] || []).map(x => String(x).trim()); return h.includes('GST Treatment') && h.includes('Item Total') && (h.includes('Invoice Number') || h.includes('Credit Note Number')); };
   function fromZoho(rows, opts = {}) {
@@ -8968,7 +8990,7 @@ const SALESIN = (() => {
     const wb = fromWorkbook(sheets, opts); if (wb) return wb;
     return fromRegister((sheets[0] || {}).rows || [], opts);
   }
-  return { isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, read };
+  return { splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, read };
 })();
 
 /* =====================================================================
@@ -9227,10 +9249,27 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         ${s.docs.filter(d => d.total).map(d => `<tr><td>${esc(d.nat)}</td><td>${esc(d.from)}</td><td>${esc(d.to)}</td><td class="r">${d.total}</td><td class="r">${d.cancelled || 0}</td><td class="r">${d.net}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">—</td></tr>'}</tbody></table></div>`;
   }
   function drawHsn() {
-    const s = sm();
-    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks.</p>
+    const s = sm(), E = Object.entries(s.hsn).sort(), blank = E.filter(([k]) => !k.split('|')[1]);
+    const uq = (sel) => `<select data-hsnu style="width:auto">${['', ...G1L.uqc].map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u || '— unit —'}</option>`).join('')}</select>`;
+    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item.</p>
+      ${blank.length ? `<div class="note warn small"><b>${blank.length} group(s) have no HSN.</b> Type the HSN / SAC (and unit, quantity if you have them) and press <b>Apply</b> — it is put on every sales row of that group. Then Save.</div>` : ''}
       <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
-        ${Object.entries(s.hsn).sort().map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return `<tr><td>${tb}</td><td>${esc(h)}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
+        ${E.map(([k, x]) => { const [tb, h, r, u] = k.split('|');
+          const hc = h ? esc(h) : `<span style="white-space:nowrap"><input data-hsnh placeholder="HSN / SAC" inputmode="numeric" maxlength="8" style="width:96px"> ${uq(u === 'NA' ? '' : u)} <input data-hsnq placeholder="Qty" inputmode="decimal" style="width:70px"> <button class="btn sm" data-hsnset="${esc(k)}">Apply</button></span>`;
+          return `<tr${h ? '' : ' class="warn-row"'}><td>${tb}</td><td>${hc}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
+    $$('[data-hsnset]', body).forEach(b => b.addEventListener('click', () => {
+      const tr = b.closest('tr'), h = $('[data-hsnh]', tr).value.replace(/\s/g, ''), u = $('[data-hsnu]', tr).value, q = parseFloat($('[data-hsnq]', tr).value.replace(/,/g, ''));
+      if (!/^\d{4,8}$/.test(h)) return toast('HSN / SAC must be 4 to 8 digits', true);
+      const [tb, , r] = b.dataset.hsnset.split('|'), own = String(c.gstin || '').slice(0, 2);
+      const hit = G1.calcSales(D.sales, own, c.gstin).filter(o => o.x && o.x.ok && !String(o.row.hsn ?? '').trim()).filter(o => {
+        const t = ['B2B', 'SEZ', 'CDNR'].includes(o.x.table) || (o.x.table === 'NIL' && String(o.row.gstin || '').trim()) ? 'B2B' : 'B2C';
+        return t === tb && String(String(o.row.nil || '').trim() ? 0 : +o.row.rate || 0) === r; });
+      if (!hit.length) return toast('No rows found for this group', true);
+      const tot = hit.reduce((a, o) => a + o.x.sign * o.x.amt, 0);   // net of credit notes, so the HSN table shows the quantity typed
+      hit.forEach(o => { o.row.hsn = h; if (/^99/.test(h)) return; if (u) o.row.uqc = u;
+        if (isFinite(q) && q > 0) o.row.qty = Math.round((tot > 0 ? q * o.x.amt / tot : q / hit.length) * 1000) / 1000; });   // quantity shared out by taxable value
+      dirty(); toast(`HSN ${h} put on ${hit.length} row(s) — Save to keep it`); draw();
+    }));
   }
   function drawData() {
     const n = k => D[k].filter(r => Object.keys(r).length).length, s = sm();
@@ -9945,7 +9984,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v131';
+const APP_VER = 'jlr-shell-v132';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -10156,7 +10195,7 @@ const TALLY = (() => {
     const vt = parse(await call(coll('JLRVchTypes', 'VoucherType', 'Name, Parent', o), 60000)), vtp = new Map(kids(vt, 'VOUCHERTYPE').map(x => [nm(x), val(x, 'PARENT')]));
     const gr = parse(await call(coll('JLRGroups', 'Group', 'Name, Parent', o), 60000)), grp = new Map(kids(gr, 'GROUP').map(x => [nm(x), val(x, 'PARENT')]));
     const lg = parse(await call(coll('JLRLedgers', 'Ledger', 'Name, Parent', o))), lk = new Map(kids(lg, 'LEDGER').map(x => [nm(x), kindOf(val(x, 'PARENT'), grp)]));
-    const VF = 'Date, VoucherTypeName, VoucherNumber, Reference, ReferenceDate, PartyLedgerName, PartyGSTIN, IsCancelled, IsOptional, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount';
+    const VF = 'Date, VoucherTypeName, VoucherNumber, Reference, ReferenceDate, PartyLedgerName, PartyGSTIN, IsCancelled, IsOptional, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllInventoryEntries.GSTHSNName, AllInventoryEntries.HSNCode';
     const vx = parse(await call(coll('JLRRegister', 'Voucher', VF, { ...o, filter: '$Date >= ##SVFromDate AND $Date <= ##SVToDate' })));
     const out = { sales: [], purchases: [], skipped: 0 };
     kids(vx, 'VOUCHER').forEach(v => {
@@ -10177,6 +10216,10 @@ const TALLY = (() => {
       const row = { d: sale ? d : (dt(val(v, 'REFERENCEDATE')) || d), no: sale ? val(v, 'VOUCHERNUMBER') : (val(v, 'REFERENCE') || val(v, 'VOUCHERNUMBER')), vno: val(v, 'VOUCHERNUMBER'),
         party, gstin: val(v, 'PARTYGSTIN').toUpperCase(), tx, ...tax, v: r2(Math.abs(pa) || tx + tax.ig + tax.cg + tax.sg + tax.cs),
         ty: sale ? (b === 'Credit Note' ? 'Credit Note' : 'Invoice') : (b === 'Debit Note' ? 'Credit Note' : 'Invoice') };   // purchase return (our debit note) = supplier's credit note
+      // v132: stock items — HSN (GST details of the item), billed quantity and unit, amount
+      row.items = [...v.getElementsByTagName('ALLINVENTORYENTRIES.LIST')].map(e => { const q = String(val(e, 'BILLEDQTY') || val(e, 'ACTUALQTY') || '').split('=')[0].trim();
+        return { item: val(e, 'STOCKITEMNAME'), hsn: (val(e, 'GSTHSNNAME') || val(e, 'HSNCODE')).replace(/\s/g, ''), q: Math.abs(num(q)), u: (q.match(/[A-Za-z][A-Za-z.\- ]*$/) || [''])[0].trim(), amt: Math.abs(num(val(e, 'AMOUNT'))) }; })
+        .filter(x => x.item || x.amt);
       out[sale ? 'sales' : 'purchases'].push(row);
     });
     return out;
