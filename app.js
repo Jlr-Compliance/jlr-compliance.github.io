@@ -7971,6 +7971,10 @@ VIEWS.gst = async v => {
     toast(`Reading ${kind === 'sales' ? 'sales' : 'purchases'} for ${monthLabel(grMonth)} from Tally — ${company}…`);
     let R; try { R = await TALLY.registers(company, from, to); } catch (e) { return toast('Tally: ' + friendly(e), true); }
     const L = R[kind];
+    if (kind === 'sales' && L.length) {   // v137: keep the Tally sales register + HSN for the workings Excel
+      let H = null; try { H = await TALLY.hsnSummary(company, from, to); } catch (e) { console.warn(e); }
+      try { await save({ reco: { ...(row.reco || {}), tally: tallySnap(company, R, H, (row.reco || {}).tally) } }); } catch (e) { console.warn(e); }
+    }
     if (!L.length) return toast(`No ${kind === 'sales' ? 'Sales / Credit Note' : 'Purchase / Debit Note'} vouchers in Tally (${company}) for ${monthLabel(grMonth)}`, true);
     const X = await loadXlsx(), head = ['Invoice date', 'Invoice no', 'Party name', 'GSTIN', 'Taxable value', 'IGST', 'CGST', 'SGST', 'Cess', 'Invoice value', 'Type', 'Voucher no'];
     const ws = X.utils.aoa_to_sheet([head, ...L.map(r => [r.d, r.no, r.party, r.gstin, r.tx, r.ig, r.cg, r.sg, r.cs, r.v, r.ty, r.vno])]), wb = X.utils.book_new();
@@ -9345,6 +9349,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       const how = 'Tally (live)';
       D.hsnB2B = H.B2B.length ? H.B2B : null; D.hsnB2C = H.B2C.length ? H.B2C : null; D.hsnSrc = { ...(H.B2B.length ? { B2B: how } : {}), ...(H.B2C.length ? { B2C: how } : {}) };
       dirty(); draw();
+      try { const rw = getRow(); await save({ reco: { ...(rw.reco || {}), tally: tallySnap(company, null, H, (rw.reco || {}).tally) } }); } catch (e) { console.warn(e); }   // v137: kept for the workings Excel (page redraws from the same draft)
       toast(`From Tally: ${H.vouchers} voucher(s) → B2B ${H.B2B.length} HSN row(s) · B2C ${H.B2C.length}${H.noHsn.length ? ` · ${H.noHsn.length} line(s) without HSN (e.g. ${H.noHsn[0]}) — set the HSN in Tally` : ''} — Save to keep it`, !!H.noHsn.length);
     }));
     $$('[data-hsntally]', body).forEach(b => b.addEventListener('click', async () => {
@@ -9830,6 +9835,58 @@ async function fillGstWorkings(XP, templateBytes, data) {
     wb.sheets().map(x => x.name()).filter(n => /^(Home|Reconciliation|ReadMe|Read Me|Macro Code)$/i.test(n) || /^GSTR-?9/i.test(n)).forEach(n => wb.deleteSheet(n));
   }
 
+  // ---------- v137: "Sales Register (Tally)" and "HSN (Tally)" — Tally vs GSTR-1 entry, for verification ----------
+  {
+    const TM = [...data.months].sort((a, b) => a.period.localeCompare(b.period)).filter(m => ((m.reco || {}).tally || {}).sales || ((m.reco || {}).tally || {}).hsn);
+    if (TM.length) {
+      const g1s = wb.sheet('GSTR-1'), th = g1s ? g1s.cell('C2')._styleId : undefined, hd = g1s ? g1s.cell('A1')._styleId : undefined;
+      let pos = g1s ? wb.sheets().indexOf(g1s) + 1 : undefined;
+      const own = String(data.client.gstin || '').slice(0, 2), dmy = d => d ? String(d).split('-').reverse().join('-') : '';
+      const head = (sh, r, H) => H.forEach((h, k) => { const cl = sh.cell(r, k + 1); cl.value(h); if (th !== undefined) cl._styleId = th; });
+      // --- sales register ---
+      const sr = wb.addSheet('Sales Register (Tally)', pos); pos = pos === undefined ? undefined : pos + 1;
+      sr.cell('A1').value(`Sales register as per Tally vs GSTR-1 entry · ${data.client.name} · FY ${data.fy}`); if (hd !== undefined) sr.cell('A1')._styleId = hd;
+      sr.cell('A2').value('Credit notes are minus. "In GSTR-1" = taxable of the same document in the GSTR-1 entry saved in the tracker. Difference ≠ 0 → check before filing.');
+      const HS = ['Month', 'Date', 'Invoice no', 'Voucher no', 'Type', 'Party', 'GSTIN', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess', 'Invoice value', 'In GSTR-1 (taxable)', 'Difference', 'E-invoice', 'Tally company · read on'];
+      head(sr, 4, HS); let r = 5;
+      for (const m of TM) {
+        const T = (m.reco.tally || {}), L = T.sales || []; if (!L.length) continue;
+        const mName = GW_MONTHS[mIdx(m.period)], ev = (m.reco || {}).einv, eMap = new Map(((ev && ev.rows) || []).map(x => [x.k, x]));
+        const G = new Map(); if (m.g1 && (m.g1.sales || []).length) G1.calcSales(m.g1.sales, own, data.client.gstin).filter(o => o.x && o.x.ok).forEach(({ row: s0, x }) => { const k = EINV.key(x.type, s0.no); G.set(k, r2((G.get(k) || 0) + x.sign * x.amt)); });
+        const first = r, seen = new Set();
+        const rows = L.map(x => { const cn = x.ty === 'Credit Note', sg = cn ? -1 : 1, k = EINV.key(x.ty, x.no); seen.add(k);
+          const gv = G.has(k) ? G.get(k) : null, e = !x.gstin ? 'NA' : !ev || (ev.only === 'B2B' && cn) ? '' : (eMap.get(k) && !eMap.get(k).cnl ? 'Yes' : 'No');
+          return [mName, dmy(x.d), x.no, x.vno, x.ty, x.party, x.gstin, sg * x.tx, sg * x.ig, sg * x.cg, sg * x.sg, sg * x.cs, sg * x.v, gv == null ? (G.size ? 'Not in GSTR-1' : '') : gv, null, e, `${T.company || ''} · ${T.at ? T.at.slice(0, 10).split('-').reverse().join('-') : ''}`]; });
+        [...G.entries()].filter(([k]) => !seen.has(k)).forEach(([k, v]) => rows.push([mName, '', k.slice(2), '', k[0] === 'C' ? 'Credit Note' : k[0] === 'D' ? 'Debit Note' : 'Invoice', '(in GSTR-1, not in Tally)', '', 0, 0, 0, 0, 0, 0, v, null, '', '']));
+        sr.cell(r, 1).value(rows.map(x => x.map(v => v === null ? undefined : v)));
+        rows.forEach((x, i) => { if (typeof x[13] === 'number') sr.cell(r + i, 15).formula(`N${r + i}-H${r + i}`); }); r += rows.length;
+        sr.cell(r, 1).value([[`${mName} total`, '', `${L.length} voucher(s)`]]);
+        'HIJKLMN'.split('').forEach(cl => sr.cell(`${cl}${r}`).formula(`SUM(${cl}${first}:${cl}${r - 1})`)); sr.cell(`O${r}`).formula(`N${r}-H${r}`); r += 2;
+      }
+      [9, 11, 18, 14, 11, 34, 17, 14, 12, 12, 12, 9, 14, 15, 12, 9, 30].forEach((w, k) => sr.column(k + 1).width(w));
+      // --- HSN ---
+      const hs = wb.addSheet('HSN (Tally)', pos);
+      hs.cell('A1').value(`HSN summary as per Tally vs GSTR-1 (Table 12) · ${data.client.name} · FY ${data.fy}`); if (hd !== undefined) hs.cell('A1')._styleId = hd;
+      hs.cell('A2').value('Tally: worked out from the Sales / Credit Note vouchers (stock item HSN, unit GST UQC). GSTR-1: the HSN tab of the GSTR-1 entry saved in the tracker.');
+      head(hs, 4, ['Month', 'B2B / B2C', 'HSN / SAC', 'Rate %', 'UQC', 'Qty (Tally)', 'Taxable (Tally)', 'IGST', 'CGST', 'SGST', 'Cess', 'Qty (GSTR-1)', 'Taxable (GSTR-1)', 'Tax (GSTR-1)', 'Taxable difference', 'Qty difference']);
+      let q = 5;
+      for (const m of TM) {
+        const T = (m.reco.tally || {}).hsn; if (!T) continue;
+        const mName = GW_MONTHS[mIdx(m.period)], S = m.g1 ? G1.summary(m.g1, data.client).hsn : {}, used = new Set(), first = q;
+        const rows = [];
+        ['B2B', 'B2C'].forEach(tb => (T[tb] || []).forEach(e => { const k = [tb, e.hsn, +e.rt || 0, /^99/.test(e.hsn) ? 'NA' : (e.uqc || 'NA')].join('|'), g = S[k]; used.add(k);
+          rows.push([mName, tb, e.hsn || '(no HSN)', +e.rt || 0, e.uqc, e.q, e.t, e.ig, e.cg, e.sg, e.cs, g ? g.q : 0, g ? g.t : 0, g ? r2(g.ig + g.cg + g.sg + g.cs) : 0]); }));
+        Object.entries(S).filter(([k]) => !used.has(k)).forEach(([k, g]) => { const [tb, h, rt, u] = k.split('|'); rows.push([mName, tb, h || '(no HSN)', +rt, u, 0, 0, 0, 0, 0, 0, g.q, g.t, r2(g.ig + g.cg + g.sg + g.cs)]); });
+        if (!rows.length) continue;
+        hs.cell(q, 1).value(rows); rows.forEach((x, i) => { hs.cell(`O${q + i}`).formula(`M${q + i}-G${q + i}`); hs.cell(`P${q + i}`).formula(`L${q + i}-F${q + i}`); }); q += rows.length;
+        hs.cell(q, 1).value([[`${mName} total`]]); 'GHIJKMN'.split('').forEach(cl => hs.cell(`${cl}${q}`).formula(`SUM(${cl}${first}:${cl}${q - 1})`)); hs.cell(`O${q}`).formula(`M${q}-G${q}`); q++;
+        const nh = (m.reco.tally || {}).noHsn || []; if (nh.length) { hs.cell(q, 1).value([[`Lines without HSN in Tally: ${nh.slice(0, 10).join(' ; ')}${nh.length > 10 ? ' …' : ''}`]]); q++; }
+        q++;
+      }
+      [9, 10, 12, 8, 7, 12, 15, 12, 12, 12, 9, 12, 15, 13, 15, 12].forEach((w, k) => hs.column(k + 1).width(w));
+    }
+  }
+
   // Excel recalculates every formula when the file is opened
   const calc = wb._node.children.find(c => c.name === 'calcPr');
   if (calc) calc.attributes.fullCalcOnLoad = '1'; else wb._node.children.push({ name: 'calcPr', attributes: { fullCalcOnLoad: '1' }, children: [] });
@@ -9856,6 +9913,7 @@ async function downloadGstWorkings(c, period) {
   if (!months.length) return toast('No GST data saved for this client in FY ' + fy, true);
   const g1tasks = (tk.data || []).map(t => ({ ...t, period: (periodToMonth(t.period) || '') + '-01' })).filter(t => t.period.length === 10 && t.period >= `${fyStart}-04-01` && t.period <= `${fyStart + 1}-03-01`);
   const sel = (gm.data || []).find(r => r.period === period);
+  await addTallySnap(c, period, sel, months);   // v137
   const out = await fillGstWorkings(XP, new Uint8Array(tpl), {
     client: { name: c.name, gstin: c.gstin, trade: c.trade_name || '' }, cc: c.cc || null, fy, month: GW_MONTHS[(m + 8) % 12], months,
     notices: nt.error ? [] : nt.data || [], g1tasks, preparedBy: me.full_name || me.email, verifiedBy: sel && sel.verified_by ? profName(sel.verified_by) : '',
@@ -10004,6 +10062,7 @@ const REV = (() => {
       must(gmRange(c.id, '*', q => q.gte('period', `${fyStart}-04-01`).lte('period', `${fyStart + 1}-03-01`).order('period')))]);
     const months = (gm.data || []).map(r => ({ period: r.period, g1: r.g1, sales: r.sales, gstr1: r.gstr1, purchases: r.purchases, gstr2b: r.gstr2b, gstr3b: r.gstr3b, reco: r.reco, status: r.status, summary: r.summary }));
     const sel = (gm.data || []).find(r => r.period === period);
+    await addTallySnap(c, period, sel, months);   // v137
     const out = await fillGstWorkings(XP, new Uint8Array(tpl), { client: { name: c.name, gstin: c.gstin, trade: c.trade_name || '' }, cc: c.cc || null, fy, month: GW_MONTHS[(m + 8) % 12], months, notices: [], g1tasks: [],
       preparedBy: me.full_name || me.email, verifiedBy: sel && sel.verified_by ? profName(sel.verified_by) : '', send: true, itc2b: sel ? itc2bStatus(c, sel) : null });
     return { blob: new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: `GST Workings - ${c.name} - FY ${fy}.xlsx` };
@@ -10100,7 +10159,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v136';
+const APP_VER = 'jlr-shell-v137';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -10385,6 +10444,24 @@ const TALLY = (() => {
   return { ready, ver, port, setPort, call, parse, companies, sync, registers, hsnSummary, purchaseXml, pushPurchases, result, normInv, kindOf, baseOf, dt, clean };
 })();
 
+// v137: Tally snapshot for the GST workings — sales register (Sales + Credit Notes) and HSN summary, as in Tally when read
+const tallySnap = (company, R, H, old = {}) => ({ ...old, company, at: new Date().toISOString(),
+  ...(R ? { sales: R.sales.map(({ items, ...x }) => x) } : {}), ...(H ? { hsn: { B2B: H.B2B, B2C: H.B2C }, noHsn: H.noHsn.slice(0, 50) } : {}) });
+// v137: before building the workings — a Tally client (company saved under Bookkeeping) whose month has no Tally snapshot: offer to read Tally now
+async function addTallySnap(c, period, sel, months) {
+  if (!sel || ((sel.reco || {}).tally || {}).sales || !TALLY.ready()) return;
+  const bk = await safe(sb.from('books_clients').select('company').eq('client_id', c.id).maybeSingle()); if (!bk.data || !bk.data.company) return;
+  if (!confirm(`Add the sales register and HSN summary as per Tally for ${monthLabel(period.slice(0, 7))} to the workings? (reads Tally Prime on this computer)\n\nOK = read Tally now · Cancel = without them`)) return;
+  const company = await tallyCompanyFor(c); if (!company) return;
+  const y = +period.slice(0, 4), m = +period.slice(5, 7), from = period.slice(0, 8) + '01', to = iso(new Date(y, m, 0));
+  try {
+    const R = await TALLY.registers(company, from, to), H = await TALLY.hsnSummary(company, from, to);
+    const reco = { ...(sel.reco || {}), tally: tallySnap(company, R, H, (sel.reco || {}).tally) };
+    const u = await safe(sb.from('gst_months').update({ reco }).eq('client_id', c.id).eq('period', period));
+    if (u.error) toast('Tally data read but not saved: ' + friendly(u.error), true);
+    sel.reco = reco; const mm = months.find(x => x.period === period); if (mm) mm.reco = reco;
+  } catch (e) { toast('Tally: ' + friendly(e) + ' — workings made without it', true); }
+}
 // v135: which Tally company is this client's — saved under Bookkeeping, else picked from the companies open in Tally
 async function tallyCompanyFor(c) {
   if (!TALLY.ready()) { toast(TALLY.ver() ? 'Update the JLR add-on to 2.6.0 or later (Bookkeeping → ⚙ Tally)' : 'The JLR add-on is not in this Chrome', true); return ''; }
