@@ -8646,11 +8646,17 @@ const G1 = (() => {
     const inv = uniq(ok.filter(o => o.x.type === 'Invoice')).map(o => o.row), cn = uniq(ok.filter(o => o.x.type === 'Credit Note')).map(o => o.row), dn = uniq(ok.filter(o => o.x.type === 'Debit Note')).map(o => o.row);
     const rv = V.filter(o => o.x && o.x.ok && /11A/.test(o.row.ty) && has(o.row.rv)).map(o => ({ no: o.row.rv }));
     const auto = { 'Invoices for outward supply': inv, 'Credit Note': cn, 'Debit Note': dn, 'Receipt voucher': rv };
+    const seriesOf = list => { const g = new Map(); list.forEach(o => { const no = String(o.no).trim(), m = no.match(/^(.*?)(\d+)$/), pre = m ? m[1].toUpperCase() : no.toUpperCase(), seq = m ? +m[2] : 0;
+        const e = g.get(pre) || []; e.push({ no, seq }); g.set(pre, e); });
+      return [...g.values()].map(e => { e.sort((a, b) => a.seq - b.seq); return { from: e[0].no, to: e[e.length - 1].no, total: e.length }; }); };
     const docs = G1L.docs.map(nat => { const typed = (g1.docs || []).find(d => d.nat === nat) || {};
       // v92: typed From / To / Total win over the automatic values (e.g. B2C invoices entered without numbers)
       const a0 = auto[nat], typedAny = has(typed.from) || has(typed.to) || has(typed.total), a = a0 && !typedAny && a0.length ? a0 : null;
       const from = a ? first(a, 'no') : typed.from || '', to = a ? last(a, 'no') : typed.to || '', total = a ? a.length : n(typed.total), cancelled = n(typed.cancelled);
-      return { nat, from, to, total, cancelled, net: total ? total - cancelled : 0, auto: !!a0, typed: !!(a0 && typedAny), af: a0 && a0.length ? first(a0, 'no') : '', at: a0 && a0.length ? last(a0, 'no') : '', an: a0 ? a0.length : 0 }; });
+      // v144: one row per number series (prefix before the running number, e.g. BLRAI2627SI / BLROI2627SI / BLROE2627SI)
+      const series = a ? seriesOf(a) : total ? [{ from, to, total }] : [];
+      series.forEach((x, k) => { x.cancelled = k === 0 ? cancelled : 0; x.net = x.total - x.cancelled; });
+      return { nat, from, to, total, cancelled, net: total ? total - cancelled : 0, series, auto: !!a0, typed: !!(a0 && typedAny), af: a0 && a0.length ? first(a0, 'no') : '', at: a0 && a0.length ? last(a0, 'no') : '', an: a0 ? a0.length : 0, aser: a0 && a0.length ? seriesOf(a0).length : 0 }; });
     return { S, A, V, tables, rateW, b2cs, t8, hsn, payable, docs, errors, okCount: ok.length };
   }
   // rows for the GST review engine (sales register shape)
@@ -9366,7 +9372,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       ${s.docs.map((d, i) => `<tr class="${d.auto ? 'g1-autorow' : ''}"><td>${esc(d.nat)}</td>
         ${['from', 'to', 'total'].map(k => { const tv = ((D.docs || []).find(x => x.nat === d.nat) || {})[k], ph = d.auto ? { from: d.af, to: d.at, total: d.an ? String(d.an) : '' }[k] : '';
           return `<td><input data-dn="${i}" data-dk="${k}" value="${esc(tv ?? '')}" placeholder="${esc(ph || '')}" title="${d.auto ? 'Automatic: ' + esc(ph || '—') + ' — type to change' : ''}" ${k === 'total' ? 'inputmode="numeric" class="r"' : ''}></td>`; }).join('')}
-        <td><input data-dn="${i}" data-dk="cancelled" value="${esc(d.cancelled || '')}" inputmode="numeric" class="r" style="width:80px"></td><td class="r">${d.net || ''}</td></tr>`).join('')}</tbody></table></div>`;
+        <td><input data-dn="${i}" data-dk="cancelled" value="${esc(d.cancelled || '')}" inputmode="numeric" class="r" style="width:80px"></td><td class="r">${d.net || ''}</td></tr>${d.auto && !d.typed && (d.series || []).length > 1 ? `<tr class="g1-autorow"><td colspan="6" class="small muted">${d.series.length} number series — reported separately: ${d.series.map(z => `${esc(z.from)} → ${esc(z.to)} (${z.total})`).join(' · ')}</td></tr>` : ''}`).join('')}</tbody></table></div>`;
     body.oninput = null;
   }
   body.addEventListener('input', e => {
@@ -9402,7 +9408,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       <h4>5. HSN summary (Table 12)</h4><div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
         ${Object.entries(s.hsn).sort().map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return `<tr><td>${tb}</td><td>${esc(h)}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">—</td></tr>'}</tbody></table></div>
       <h4>6. Documents issued (Table 13)</h4><div class="table-wrap"><table class="gr-t"><thead><tr><th>Nature of document</th><th>From</th><th>To</th><th class="r">Total</th><th class="r">Cancelled</th><th class="r">Net</th></tr></thead><tbody>
-        ${s.docs.filter(d => d.total).map(d => `<tr><td>${esc(d.nat)}</td><td>${esc(d.from)}</td><td>${esc(d.to)}</td><td class="r">${d.total}</td><td class="r">${d.cancelled || 0}</td><td class="r">${d.net}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">—</td></tr>'}</tbody></table></div>`;
+        ${s.docs.filter(d => d.total).flatMap(d => (d.series && d.series.length ? d.series : [d]).map(x => ({ ...x, nat: d.nat }))).map(d => `<tr><td>${esc(d.nat)}</td><td>${esc(d.from)}</td><td>${esc(d.to)}</td><td class="r">${d.total}</td><td class="r">${d.cancelled || 0}</td><td class="r">${d.net}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">—</td></tr>'}</tbody></table></div>`;
   }
   function drawHsn() {
     const s = sm(), E = Object.entries(s.hsn).sort(), blank = E.filter(([k]) => !k.split('|')[1]);
@@ -9529,7 +9535,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       Object.entries(s.tables).forEach(([k, x]) => sum.push([G1_LABEL[k] || k, x.n, x.t, x.ig, x.cg, x.sg, x.cs]));
       sum.push(['Tax payable this month', '', s.payable.t, s.payable.ig, s.payable.cg, s.payable.sg, s.payable.cs], [], ['HSN', 'B2B/B2C', 'Rate', 'UQC', 'Qty', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess']);
       Object.entries(s.hsn).forEach(([k, x]) => { const [tb, h, r, u] = k.split('|'); sum.push([h, tb, +r, u, x.q, x.t, x.ig, x.cg, x.sg, x.cs]); });
-      sum.push([], ['Documents', 'From', 'To', 'Total', 'Cancelled', 'Net']); s.docs.filter(x => x.total).forEach(x => sum.push([x.nat, x.from, x.to, x.total, x.cancelled, x.net]));
+      sum.push([], ['Documents', 'From', 'To', 'Total', 'Cancelled', 'Net']); s.docs.filter(x => x.total).forEach(x => (x.series && x.series.length ? x.series : [x]).forEach(z => sum.push([x.nat, z.from, z.to, z.total, z.cancelled, z.net])));
       X.utils.book_append_sheet(wbk, X.utils.aoa_to_sheet(sum), 'Summary');
       X.writeFile(wbk, `GSTR1-${slug(c.name)}-${row.period.slice(0, 7)}.xlsx`);
     }
@@ -10252,7 +10258,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v143';
+const APP_VER = 'jlr-shell-v144';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -11968,7 +11974,7 @@ const g1json = (() => {
     if (hb.length || hc.length) out.hsn = { ...(hb.length ? { hsn_b2b: hb.map((e, i) => ({ ...e, num: i + 1 })) } : {}), ...(hc.length ? { hsn_b2c: hc.map((e, i) => ({ ...e, num: i + 1 })) } : {}) };
     // Documents issued (Table 13)
     const docs = sm.docs.filter(d => d.total);
-    if (docs.length) out.doc_issue = { doc_det: docs.map(d => ({ doc_num: DOCNUM[d.nat], docs: [{ num: 1, from: String(d.from), to: String(d.to), totnum: num(d.total), cancel: num(d.cancelled), net_issue: num(d.net) }] })) };
+    if (docs.length) out.doc_issue = { doc_det: docs.map(d => ({ doc_num: DOCNUM[d.nat], docs: (d.series && d.series.length ? d.series : [d]).map((z, k) => ({ num: k + 1, from: String(z.from), to: String(z.to), totnum: num(z.total), cancel: num(z.cancelled), net_issue: num(z.net) })) })) };
     const amendN = G1.calcAmend(D.amend || [], own).filter(o => o.x).length;
     if (amendN) notes.push(`${amendN} amendment row(s) are not included — enter amendments (Tables 9A/9C/10) directly on the GST portal.`);
     if (c.gst_scheme === 'QRMP') notes.push('QRMP client: for a quarter-end month this is GSTR-1 (quarterly) and must hold the whole quarter; other months are IFF (B2B only) — upload B2B there.');
