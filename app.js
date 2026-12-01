@@ -9318,7 +9318,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       ? `<div class="note small">${[part('B2B'), part('B2C')].filter(Boolean).join('<br>')}<br><button class="link" data-hsnrows>Use sales rows instead</button></div>`
       : ev.hsn && ev.hsn.length ? `<div class="note small">The e-invoice Excel uploaded in step 1 (${esc(ev.file || '')}) has the <b>B2B HSN summary</b> — ${ev.hsn.length} row(s), taxable ${gst$(ev.hsn.reduce((a, e) => a + n(e.t), 0))}. <button class="btn sm primary" data-hsneinv>Use it for B2B</button></div>` : '';
     const uq = (sel) => `<select data-hsnu style="width:auto">${['', ...G1L.uqc].map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u || '— unit —'}</option>`).join('')}</select>`;
-    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item. <button class="btn sm" data-hsnfile>B2B HSN from e-invoice Excel…</button> <button class="btn sm" data-hsntally title="Tally Prime: Display → Statutory reports → GST → GSTR-1 → HSN/SAC Summary → Alt+E (Export) → Excel">HSN from Tally report (Excel)…</button></p>
+    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item. <button class="btn sm" data-hsnfile>B2B HSN from e-invoice Excel…</button> <button class="btn sm primary" data-hsnlive title="Reads the month's Sales and Credit Note vouchers from Tally Prime on this computer (JLR add-on)">HSN from Tally (live)</button> <button class="btn sm" data-hsntally title="Tally Prime: Display → Statutory reports → GST → GSTR-1 → HSN/SAC Summary → Alt+E (Export) → Excel">HSN from Tally report (Excel)…</button></p>
       ${src}${blank.length ? `<div class="note warn small"><b>${blank.length} group(s) have no HSN.</b> Type the HSN / SAC (and unit, quantity if you have them) and press <b>Apply</b> — it is put on every sales row of that group. Then Save.</div>` : ''}
       <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
         ${E.map(([k, x]) => { const [tb, h, r, u] = k.split('|');
@@ -9335,6 +9335,18 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       if (H.fp && H.fp !== want && !confirm(`This file is for tax period ${H.fp.slice(0, 2)}/${H.fp.slice(2)}, not ${monthLabel(per.slice(0, 7))}. Use it anyway?`)) return;
       useE(H.rows, 'e-invoice Excel (GST portal)');
     }));
+    $$('[data-hsnlive]', body).forEach(b => b.addEventListener('click', async () => {
+      const company = await tallyCompanyFor(c); if (!company) return;
+      const per = getRow().period.slice(0, 7), [y, mm] = per.split('-').map(Number), from = per + '-01', to = `${per}-${String(new Date(y, mm, 0).getDate()).padStart(2, '0')}`;
+      b.disabled = true; toast(`Reading HSN for ${monthLabel(per)} from Tally — ${company}…`);
+      let H; try { H = await TALLY.hsnSummary(company, from, to); } catch (e) { b.disabled = false; return toast('Tally: ' + friendly(e), true); }
+      b.disabled = false;
+      if (!H.vouchers) return toast(`No Sales / Credit Note vouchers in Tally (${company}) for ${monthLabel(per)}`, true);
+      const how = 'Tally (live)';
+      D.hsnB2B = H.B2B.length ? H.B2B : null; D.hsnB2C = H.B2C.length ? H.B2C : null; D.hsnSrc = { ...(H.B2B.length ? { B2B: how } : {}), ...(H.B2C.length ? { B2C: how } : {}) };
+      dirty(); draw();
+      toast(`From Tally: ${H.vouchers} voucher(s) → B2B ${H.B2B.length} HSN row(s) · B2C ${H.B2C.length}${H.noHsn.length ? ` · ${H.noHsn.length} line(s) without HSN (e.g. ${H.noHsn[0]}) — set the HSN in Tally` : ''} — Save to keep it`, !!H.noHsn.length);
+    }));
     $$('[data-hsntally]', body).forEach(b => b.addEventListener('click', async () => {
       const f = await pickFile('.xlsx,.xls'); if (!f) return;
       let shs; try { shs = await readSheets(f); } catch (e) { return toast('Could not read the file: ' + friendly(e), true); }
@@ -9350,6 +9362,12 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       const tr = b.closest('tr'), h = $('[data-hsnh]', tr).value.replace(/\s/g, ''), u = $('[data-hsnu]', tr).value, q = parseFloat($('[data-hsnq]', tr).value.replace(/,/g, ''));
       if (!/^\d{4,8}$/.test(h)) return toast('HSN / SAC must be 4 to 8 digits', true);
       const [tb, , r] = b.dataset.hsnset.split('|'), own = String(c.gstin || '').slice(0, 2);
+      if (D['hsn' + tb]) {   // v135: this part is from Tally / a file — fill the HSN on that row
+        const L = D['hsn' + tb].map(e => ({ ...e })), hitE = L.filter(e => !String(e.hsn || '').trim() && String(+e.rt || 0) === r);
+        if (!hitE.length) return toast('No rows found for this group', true);
+        hitE.forEach(e => { e.hsn = h; if (/^99/.test(h)) { e.uqc = 'NA'; e.q = 0; return; } if (u) e.uqc = u; if (isFinite(q) && q > 0) e.q = q; });
+        D['hsn' + tb] = L; dirty(); draw(); return toast(`HSN ${h} set — Save to keep it`);
+      }
       const hit = G1.calcSales(D.sales, own, c.gstin).filter(o => o.x && o.x.ok && !String(o.row.hsn ?? '').trim()).filter(o => {
         const t = ['B2B', 'SEZ', 'CDNR'].includes(o.x.table) || (o.x.table === 'NIL' && String(o.row.gstin || '').trim()) ? 'B2B' : 'B2C';
         return t === tb && String(String(o.row.nil || '').trim() ? 0 : +o.row.rate || 0) === r; });
@@ -10073,7 +10091,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v134';
+const APP_VER = 'jlr-shell-v135';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -10313,9 +10331,66 @@ const TALLY = (() => {
     });
     return out;
   }
-  return { ready, ver, port, setPort, call, parse, companies, sync, registers, purchaseXml, pushPurchases, result, normInv, kindOf, baseOf, dt, clean };
+  // v135: GSTR-1 HSN summary (B2B / B2C) worked out live from the month's Sales and Credit Note vouchers —
+  // stock items: HSN (GST details), billed qty, unit's GST UQC (Unit master), amount, rate from the item's GST ledger; no items: ledger lines with an HSN (services).
+  // Tax heads of the voucher are shared out over its lines in proportion to amount × rate.
+  async function hsnSummary(company, from, to) {
+    const o = { company, from, to }, r2 = v => Math.round(v * 100) / 100, rateOf = s => { const m = String(s || '').match(/(\d+(?:\.\d+)?)\s*%/); return m ? +m[1] : null; };
+    const RATES = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40], near = p => RATES.reduce((b, r) => Math.abs(r - p) < Math.abs(b - p) ? r : b, 0);
+    const vt = parse(await call(coll('JLRVchTypes', 'VoucherType', 'Name, Parent', o), 60000)), vtp = new Map(kids(vt, 'VOUCHERTYPE').map(x => [nm(x), val(x, 'PARENT')]));
+    const gr = parse(await call(coll('JLRGroups', 'Group', 'Name, Parent', o), 60000)), grp = new Map(kids(gr, 'GROUP').map(x => [nm(x), val(x, 'PARENT')]));
+    const lg = parse(await call(coll('JLRLedgers', 'Ledger', 'Name, Parent', o))), lk = new Map(kids(lg, 'LEDGER').map(x => [nm(x), kindOf(val(x, 'PARENT'), grp)]));
+    const un = parse(await call(coll('JLRUnits', 'Unit', 'Name, GSTRepUOM', o), 60000));
+    const uqcOf = new Map(kids(un, 'UNIT').map(x => [nm(x).toUpperCase(), (val(x, 'GSTREPUOM').match(/^[A-Z]{3}/) || [''])[0]]));
+    const VF = 'Date, VoucherTypeName, VoucherNumber, PartyLedgerName, PartyGSTIN, IsCancelled, IsOptional, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.GSTHSNName, '
+      + 'AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllInventoryEntries.GSTHSNName, AllInventoryEntries.GSTLedgerSource, AllInventoryEntries.AccountingAllocations.LedgerName';
+    const vx = parse(await call(coll('JLRHsn', 'Voucher', VF, { ...o, filter: '$Date >= ##SVFromDate AND $Date <= ##SVToDate' })));
+    const H = new Map(), noHsn = [], n0 = { vch: 0 };
+    kids(vx, 'VOUCHER').forEach(v => {
+      if (!v.children.length || /^yes$/i.test(val(v, 'ISCANCELLED')) || /^yes$/i.test(val(v, 'ISOPTIONAL'))) return;
+      const d = dt(val(v, 'DATE')); if (!d || d < from || d > to) return;
+      const b = baseOf(val(v, 'VOUCHERTYPENAME') || v.getAttribute('VCHTYPE') || '', vtp); if (b !== 'Sales' && b !== 'Credit Note') return;
+      n0.vch++;
+      const sg = b === 'Credit Note' ? -1 : 1, tab = val(v, 'PARTYGSTIN').trim() ? 'B2B' : 'B2C', party = val(v, 'PARTYLEDGERNAME');
+      const LE = [...v.getElementsByTagName('ALLLEDGERENTRIES.LIST')].map(e => ({ n: val(e, 'LEDGERNAME'), a: num(val(e, 'AMOUNT')), hsn: val(e, 'GSTHSNNAME').replace(/\s/g, '') }));
+      const tax = { ig: 0, cg: 0, sg: 0, cs: 0 }; let seen = false;
+      LE.forEach(e => { if (!seen && e.n === party) { seen = true; e.party = true; return; } const k = lk.get(e.n), h = k === 'taxes' ? gstHead(e.n) : ''; if (h) { tax[h] += Math.abs(e.a); e.tax = true; } else if (k === 'taxes' || /round/i.test(e.n)) e.tax = true; });
+      let L = [...v.getElementsByTagName('ALLINVENTORYENTRIES.LIST')].filter(e => val(e, 'STOCKITEMNAME') || num(val(e, 'AMOUNT'))).map(e => {
+        const q = String(val(e, 'BILLEDQTY')).split('=')[0].trim(), u = (q.match(/[A-Za-z][A-Za-z.\- ]*$/) || [''])[0].trim(), al = e.getElementsByTagName('ACCOUNTINGALLOCATIONS.LIST')[0];
+        return { item: val(e, 'STOCKITEMNAME'), hsn: val(e, 'GSTHSNNAME').replace(/\s/g, ''), q: Math.abs(num(q)), uqc: uqcOf.get(u.toUpperCase()) || '', u, amt: Math.abs(num(val(e, 'AMOUNT'))), rt: rateOf(val(e, 'GSTLEDGERSOURCE')) ?? rateOf(al ? val(al, 'LEDGERNAME') : '') }; });
+      if (!L.length) L = LE.filter(e => !e.party && !e.tax && e.a).map(e => ({ item: e.n, hsn: e.hsn, q: 0, uqc: '', u: '', amt: Math.abs(e.a), rt: rateOf(e.n) }));
+      const T = L.reduce((a, x) => a + x.amt, 0), tt = tax.ig + tax.cg + tax.sg;
+      L.forEach(x => { if (x.rt == null) x.rt = T ? near(tt / T * 100) : 0; });
+      const W = L.reduce((a, x) => a + x.amt * x.rt, 0);
+      L.forEach(x => {
+        if (!x.hsn) noHsn.push(`${val(v, 'VOUCHERNUMBER')} · ${x.item}`);
+        const uqc = /^99/.test(x.hsn) ? 'NA' : (x.uqc || (x.u ? 'OTH' : 'NA')), k = [tab, x.hsn, x.rt, uqc].join('|');
+        const h = H.get(k) || { tab, hsn: x.hsn, rt: x.rt, uqc, desc: '', q: 0, t: 0, ig: 0, cg: 0, sg: 0, cs: 0, n: 0 }; const w = W ? x.amt * x.rt / W : (T ? x.amt / T : 0);
+        h.t += sg * x.amt; if (uqc !== 'NA') h.q += sg * x.q; ['ig', 'cg', 'sg', 'cs'].forEach(f => { h[f] += sg * tax[f] * w; }); h.n++; H.set(k, h);
+      });
+    });
+    const out = { B2B: [], B2C: [], noHsn, vouchers: n0.vch };
+    [...H.values()].forEach(h => { ['q', 't', 'ig', 'cg', 'sg', 'cs'].forEach(f => { h[f] = r2(h[f]); }); out[h.tab].push({ hsn: h.hsn, desc: '', uqc: h.uqc, q: h.q, t: h.t, rt: h.rt, ig: h.ig, cg: h.cg, sg: h.sg, cs: h.cs }); });
+    return out;
+  }
+  return { ready, ver, port, setPort, call, parse, companies, sync, registers, hsnSummary, purchaseXml, pushPurchases, result, normInv, kindOf, baseOf, dt, clean };
 })();
 
+// v135: which Tally company is this client's — saved under Bookkeeping, else picked from the companies open in Tally
+async function tallyCompanyFor(c) {
+  if (!TALLY.ready()) { toast(TALLY.ver() ? 'Update the JLR add-on to 2.6.0 or later (Bookkeeping → ⚙ Tally)' : 'The JLR add-on is not in this Chrome', true); return ''; }
+  let open; try { open = await TALLY.companies(); } catch (e) { toast('Tally: ' + friendly(e) + ' — open Tally Prime on this computer (Bookkeeping → ⚙ Tally to check)', true); return ''; }
+  if (!open.length) { toast('No company is open in Tally Prime on this computer', true); return ''; }
+  const bk = await safe(sb.from('books_clients').select('company').eq('client_id', c.id).maybeSingle()), saved = bk.data && bk.data.company;
+  if (saved && open.some(x => x.name === saved)) return saved;
+  const norm = s => String(s || '').toUpperCase().replace(/PRIVATE/g, 'PVT').replace(/LIMITED/g, 'LTD').replace(/[^A-Z0-9]/g, '');
+  const guess = (open.find(x => norm(x.name) === norm(c.name)) || open.find(x => norm(c.name).startsWith(norm(x.name).slice(0, 8))) || open[0]).name;
+  const company = await new Promise(res => { const m = modal('Which Tally company?', `<p class="small" style="margin-top:0">Companies open in Tally Prime on this computer. Pick <b>${esc(c.name)}</b>'s company.</p>
+    <label>Tally company<select name="co">${open.map(x => `<option ${x.name === guess ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    <p class="muted small">Tip: add the client under Accounting → Bookkeeping with this company name and it is picked automatically next time.</p>`, { saveText: 'Read from Tally', onSave: el => { res(fv(el, 'co')); } });
+    $$('[data-x]', m.el).forEach(b => b.addEventListener('click', () => res(null))); });
+  return company || '';
+}
 /* ---------- v127: Payables — 180-day ITC rule (CGST Sec 16(2) 2nd proviso, Rule 37) and MSME payment rule (Income-tax Sec 43B(h)) ----------
    Accounting → Payables. Upload the outstanding payables report (Tally: Outstandings → Payables · Zoho Books: Payables / AP ageing) as on a date.
    ITC on each unpaid bill comes from the purchase registers saved in GST review (share of the bill still unpaid); else estimated at 18/118.
