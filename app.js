@@ -6416,10 +6416,10 @@ const RECO = (() => {
    Applied when a sales / purchase register or GSTR-2B is loaded. Learned from staff corrections.
    ===================================================================== */
 const RULES = (() => {
-  const FIELDS = { inv: 'Invoice / bill no', party: 'Party name', gstin: 'GSTIN', hsn: 'HSN / SAC' };
+  const FIELDS = { inv: 'Invoice / bill no', party: 'Party name', gstin: 'GSTIN', hsn: 'HSN / SAC', nontax: 'Non Taxable column' };
   const OPS = { ends: 'ends with', starts: 'starts with', contains: 'contains', equals: 'is', blank: 'is blank' };
   const ACT = {
-    sales: { exclude: 'Leave out of GST (e.g. reimbursement)', nil: 'Nil rated', exempt: 'Exempted', nongst: 'Non-GST', exp: 'Export without GST', expg: 'Export with GST', sez: 'SEZ without GST', rc: 'Reverse charge' },
+    sales: { ntadd: 'Add to taxable value (0%)', exclude: 'Leave out of GST (e.g. reimbursement)', nil: 'Nil rated', exempt: 'Exempted', nongst: 'Non-GST', exp: 'Export without GST', expg: 'Export with GST', sez: 'SEZ without GST', rc: 'Reverse charge' },
     purchases: { exclude: 'Leave out (not a GST purchase)', noitc: 'ITC not allowed (blocked credit)', rc: 'Reverse charge' }
   };
   const U = v => String(v ?? '').trim().toUpperCase();
@@ -6433,7 +6433,7 @@ const RULES = (() => {
     return r.op === 'ends' ? v.endsWith(w) : r.op === 'starts' ? v.startsWith(w) : r.op === 'equals' ? v === w : v.includes(w);
   }
   // client rules first, then office-wide; first matching rule wins
-  const order = (rules, side) => (rules || []).filter(r => r.active !== false && (r.applies === side || r.applies === 'both') && ACT[side][r.action])
+  const order = (rules, side) => (rules || []).filter(r => r.field !== 'nontax' && r.active !== false && (r.applies === side || r.applies === 'both') && ACT[side][r.action])
     .sort((a, b) => (a.client_id ? 0 : 1) - (b.client_id ? 0 : 1));
   const describe = r => `${FIELDS[r.field] || r.field} ${OPS[r.op] || r.op}${r.op === 'blank' ? '' : ` “${r.val}”`} → ${(ACT[r.applies === 'purchases' ? 'purchases' : 'sales'] || {})[r.action] || ACT.purchases[r.action] || r.action}`;
   function applySales(lines, rules) {
@@ -8009,11 +8009,30 @@ VIEWS.gst = async v => {
       sheets = sheets.map(sh => sh === B.sh ? { ...sh, rows: SALESIN.onlyBranches(B, keep) } : sh);
     }
     const mLabel = (() => { const [y, m] = grMonth.split('-'); return `${MONTHS[+m - 1]} ${y}`; })();
-    let res = SALESIN.read(sheets, { month: grMonth, drafts: false });
+    // v142: "Non Taxable" column — each client's own way (in taxable value at 0% / exempted / non-GST / left out as reimbursement)
+    await loadClientRules(c.id).catch(() => {});
+    const ntRule = (grRules || []).find(r => r.client_id === c.id && r.field === 'nontax' && r.active !== false);
+    let ntMode = ntRule ? ({ ntadd: 'add', exempt: 'exempt', nongst: 'nongst', exclude: 'leave' })[ntRule.action] : null;
+    if (!ntMode) try { ntMode = localStorage.getItem('jlr-nontax-' + c.id) || null; } catch { /* ignore */ }
+    const probe = SALESIN.lineSheet(sheets) ? SALESIN.fromLines(SALESIN.lineSheet(sheets), { month: grMonth }) : null;
+    if (probe && probe.ntCol && probe.nt.n && !ntMode) {
+      ntMode = await new Promise(res0 => { const m = modal('Non-taxable amounts — how for this client?', `<p class="small" style="margin-top:0"><b>${esc(f.name)}</b> has a <b>Non Taxable</b> column: <b>${probe.nt.n}</b> line(s), ${gst$(probe.nt.amt)} (overseas ones always go as export). How should <b>${esc(c.name)}</b>'s be reported?</p>
+        ${[['add', 'Part of the invoice — add to taxable value at 0%', 'Total taxable = taxable + non-taxable. Check with the e-invoices.'], ['exempt', 'Exempted supply (GSTR-1 Table 8)', ''], ['nongst', 'Non-GST supply (Table 8)', ''], ['leave', 'Leave out — reimbursements (pure agent)', 'Not reported in GSTR-1.']]
+          .map(([k, l, h], i) => `<label class="chk" style="display:block;margin:6px 0"><input type="radio" name="ntm" value="${k}" ${i === 0 ? 'checked' : ''}> <b>${l}</b>${h ? `<div class="muted small" style="margin-left:22px">${h}</div>` : ''}</label>`).join('')}
+        <p class="muted small">Saved for this client — every staff member's upload uses it. Change it later under the client's rules.</p>`,
+        { saveText: 'Use this', onSave: el => { res0((el.querySelector('input[name="ntm"]:checked') || {}).value || 'leave'); } });
+        $$('[data-x]', m.el).forEach(b => b.addEventListener('click', () => res0(null))); });
+      if (!ntMode) return false;
+      try { localStorage.setItem('jlr-nontax-' + c.id, ntMode); } catch { /* ignore */ }
+      const act = { add: 'ntadd', exempt: 'exempt', nongst: 'nongst', leave: 'exclude' }[ntMode];
+      const ins = await safe(sb.from('client_rules').insert({ client_id: c.id, applies: 'sales', field: 'nontax', op: 'equals', val: 'NON TAXABLE', action: act, note: 'Non Taxable column of the sales register' }));
+      if (ins.error) toast('Saved on this computer only — run update-sales-nontax.sql in Supabase so the whole team gets it', true); else await loadClientRules(c.id).catch(() => {});
+    }
+    let res = SALESIN.read(sheets, { month: grMonth, drafts: false, nt: ntMode || 'leave' });
     if (res.skipped.draft && res.skipped.draft.n && confirm(`${res.skipped.draft.n} line(s) are DRAFT invoices (taxable ${gst$(res.skipped.draft.amt)}) — not yet issued.\n\nOK = include them\nCancel = leave them out`))
-      res = SALESIN.read(sheets, { month: grMonth, drafts: true });
+      res = SALESIN.read(sheets, { month: grMonth, drafts: true, nt: ntMode || 'leave' });
     if (!res.lines.length && res.skipped.month && res.skipped.month.n && confirm(`All ${res.skipped.month.n} lines are dated outside ${mLabel}. Load them anyway?`))
-      res = SALESIN.read(sheets, { drafts: res.skipped.draft ? res.skipped.draft.n === 0 : true });
+      res = SALESIN.read(sheets, { drafts: res.skipped.draft ? res.skipped.draft.n === 0 : true, nt: ntMode || 'leave' });
     if (!res.lines.length) { toast(res.error || 'No sales lines found in this file', true); return false; }
     if (f.src === 'tally') res.lines.forEach(l => { l.src = 'tally'; });
     if (f.items && f.items.size) res.lines = SALESIN.splitByItems(res.lines, f.items);   // v132: HSN, quantity and unit from Tally stock items   // v128: Tally vouchers carry no HSN / original invoice no — like portal lines
@@ -8562,9 +8581,9 @@ const G1 = (() => {
       x.check = !sumOnly && !has(r.d) ? 'Date missing' : !sumOnly && !has(no) ? 'Invoice no missing' : no.length > 16 ? 'Invoice no over 16 characters' : / /.test(no.trim()) ? 'Remove spaces from invoice no'
         : !has(r.tx) ? 'Taxable value missing'
         : has(r.gstin) && up(r.gstin).length !== 15 ? 'Customer GSTIN must be 15 characters' : has(r.gstin) && up(r.gstin) === up(ownGstin) ? 'Customer GSTIN = client\'s own GSTIN'
-        : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally'].includes(r.src) && r.nil !== 'Non-GST' && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
+        : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
         : has(r.eco) && up(r.eco).length !== 15 ? 'E-commerce GSTIN must be 15 characters'
-        : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally'].includes(r.src) ? 'Original invoice no needed for a note' : 'OK';   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
+        : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) ? 'Original invoice no needed for a note' : 'OK';   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
       x.ok = x.check === 'OK'; x.sign = t === 'Credit Note' ? -1 : 1;
     });
     return out;
@@ -9031,7 +9050,7 @@ const SALESIN = (() => {
     const C = Object.fromEntries(Object.keys(LH).map(k => [k, ix(k)])); return C.no >= 0 && C.tx >= 0 && C.rate >= 0 && (C.cg >= 0 || C.ig >= 0) && C.d >= 0 ? C : null; };
   const lineSheet = sheets => { for (const sh of sheets) for (let r = 0; r < Math.min((sh.rows || []).length, 15); r++) { const C = lineHead(sh.rows[r]); if (C) return { sh, r, C }; } return null; };
   function fromLines(L, opts = {}) {
-    const { sh, r: h0, C } = L, rows = sh.rows, lines = [], skipped = { month: { n: 0, amt: 0 }, outScope: { n: 0, amt: 0 } }; let fileTax = 0;
+    const { sh, r: h0, C } = L, rows = sh.rows, lines = [], skipped = { month: { n: 0, amt: 0 }, outScope: { n: 0, amt: 0 } }, ntSeen = { n: 0, amt: 0 }; let fileTax = 0;
     for (let r = h0 + 1; r < rows.length; r++) {
       const row = rows[r] || [], get = k => C[k] >= 0 ? row[C[k]] : '', no = String(get('no') ?? '').trim();
       if (!no || /^(sub ?)?total/i.test(no)) continue;
@@ -9040,17 +9059,21 @@ const SALESIN = (() => {
       const vt = String(get('vt') ?? '').toUpperCase(), cn = /CREDIT|\bCN\b|CRN/.test(vt) || txs < 0 || rate0 < 0, dn = !cn && /DEBIT|\bDN\b|DBN/.test(vt);
       const g = String(get('g') ?? '').trim().toUpperCase(), pm = String(get('pos') ?? '').match(/^\s*(\d{1,2})/), pc = pm ? pm[1].padStart(2, '0') : '';
       const cur = String(get('cur') ?? '').trim().toUpperCase(), foreign = !/^\d{2}[A-Z0-9]{13}$/.test(g) && (pc === '96' || pc === '97' || (!pc && cur && cur !== 'INR'));
-      const base = { d: d || '', no, ty: cn ? 'Credit Note' : dn ? 'Debit Note' : 'Invoice', name: String(get('n') ?? '').trim() };
+      const base = { src: 'erp', d: d || '', no, ty: cn ? 'Credit Note' : dn ? 'Debit Note' : 'Invoice', name: String(get('n') ?? '').trim() };
       if (/^\d{2}[A-Z0-9]{13}$/.test(g)) base.gstin = g; else if (!foreign && pc && stateOf(pc)) base.state = stateOf(pc).trim();
       if (/^y/i.test(String(get('rc') ?? '').trim())) base.rc = 'Yes';
       const tax = cg + sg + ig;
       if (tx) { const o = { ...base, tx: r2(tx), rate: nearRate(Math.abs(rate0) || (tax / tx * 100)) }; if (cs) o.cess = cs; if (foreign) o.exp = ig ? 'Export - With GST' : 'Export - Without GST'; lines.push(o); }
-      if (nt) { if (foreign) lines.push({ ...base, tx: r2(nt), rate: 0, exp: 'Export - Without GST' });   // overseas invoice in foreign currency → export
-        else { skipped.outScope.n++; skipped.outScope.amt += nt; } }                                            // non-taxable (reimbursements) — left out, like Zoho "out of scope"
+      if (nt) { ntSeen.n++; ntSeen.amt += nt;
+        if (foreign) lines.push({ ...base, tx: r2(nt), rate: 0, exp: 'Export - Without GST' });                // overseas invoice in foreign currency → export
+        else if (opts.nt === 'add') lines.push({ ...base, tx: r2(nt), rate: 0, nt: 1 });                       // v142: part of the invoice value — 0% line (check with e-invoice)
+        else if (opts.nt === 'exempt' || opts.nt === 'nongst') lines.push({ ...base, tx: r2(nt), nil: opts.nt === 'exempt' ? 'Exempted' : 'Non-GST', nt: 1 });
+        else { skipped.outScope.n++; skipped.outScope.amt += nt; } }                                            // default: left out (reimbursements), like Zoho "out of scope"
       fileTax += (cn ? -1 : 1) * tax;
     }
     Object.values(skipped).forEach(x => { x.amt = r2(x.amt); });
-    return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: 'Sales register (line-wise, own rate per line)' };
+    ntSeen.amt = r2(ntSeen.amt);
+    return { lines, skipped, nt: ntSeen, ntCol: C.nt >= 0, fileTax: r2(Math.abs(fileTax)), source: 'Sales register (line-wise, own rate per line)' + (opts.nt && opts.nt !== 'leave' ? ` · non-taxable: ${{ add: 'in taxable value (0%)', exempt: 'exempted', nongst: 'non-GST' }[opts.nt]}` : '') };
   }
   // v141: a register for several branches / GSTINs (Branch column) — the branches and their line counts
   function branches(sheets) {
@@ -10225,7 +10248,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v141';
+const APP_VER = 'jlr-shell-v142';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
