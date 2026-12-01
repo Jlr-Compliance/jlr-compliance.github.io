@@ -6620,7 +6620,7 @@ VIEWS.inbox = async v => {
           ${m.snippet ? `<div class="mail-snip muted small">${esc(m.snippet.slice(0, 220))}${m.snippet.length > 220 ? '…' : ''}</div>` : ''}
           <div class="mail-files">${(m.files || []).map((f, i) => { const fid = mailFileClient(m, f), fc = clientById(fid) || {}; return `<div class="mail-file ${multi && !fid && !f.split ? 'unsorted' : ''}"><span class="pill ${MAIL_KIND[f.kind] ? MAIL_KIND[f.kind][1] : 'a'} small">${(MAIL_KIND[f.kind] || ['File'])[0]}</span>
             <span class="mail-fn">${esc(f.name)}</span><span class="muted small">${Math.max(1, Math.round((f.size || 0) / 1024))} KB</span>
-            <button class="btn sm" data-dl="${i}">Download</button>${['pdf', 'image'].includes(f.kind) && fc.gstin ? `<button class="btn sm primary" data-rb="${i}" title="Read this bill into the purchase register">Read bill</button>` : ''}${['purchases', 'excel'].includes(f.kind) && /\.(xlsx|xls|csv)$/i.test(f.name) && (multi || fc.group_id) ? `<button class="btn sm primary" data-split="${i}" title="Read the purchase register and split the bills between the companies (Branch column)">Read &amp; split purchases</button>` : ''}${f.split ? `<span class="pill g small" title="${esc((f.split.done || []).join(' · '))}">Split ✓ ${(f.split.companies || []).length} companies</span>` : ''}${['sales', 'purchases', 'gstr2b', 'excel', 'json'].includes(f.kind) && fc.gstin ? `<button class="btn sm primary" data-imp="${i}">Import to GST review</button>` : ''}${multi && !f.split ? `<span class="mail-co">${fid ? `<span class="small">→ <b>${esc(fc.name || 'Company')}</b>${f.how && f.how !== 'sender' ? ` <span class="muted">(${esc(f.how)})</span>` : ''}</span>` : `<span class="pill a small" title="${esc(f.how || '')}">Needs sorting</span>`}
+            <button class="btn sm" data-dl="${i}">Download</button>${['pdf', 'image'].includes(f.kind) && fc.gstin ? `<button class="btn sm primary" data-rb="${i}" title="Read this bill into the purchase register">Read bill</button>` : ''}${['purchases', 'excel'].includes(f.kind) && /\.(xlsx|xls|csv)$/i.test(f.name) && (multi || fc.group_id) ? `<button class="btn sm primary" data-split="${i}" title="Read the purchase register and split the bills between the companies (Branch column)">Read &amp; split purchases</button>` : ''}${f.split ? `<span class="pill g small" title="${esc((f.split.done || []).join(' · '))}">Split ✓ ${(f.split.companies || []).length} companies</span>` : ''}${['sales', 'purchases', 'gstr2b', 'excel', 'json'].includes(f.kind) && fc.gstin ? `<button class="btn sm primary" data-imp="${i}">Import to GST review</button>` : ['sales', 'excel'].includes(f.kind) && multi && !fid && /\.(xlsx|xls|csv)$/i.test(f.name) ? `<button class="btn sm primary" data-imp="${i}" title="Open this file in one company's GST review (the file stays here, so it can be read for the other company too)">Import for a company…</button>` : ''}${multi && !f.split ? `<span class="mail-co">${fid ? `<span class="small">→ <b>${esc(fc.name || 'Company')}</b>${f.how && f.how !== 'sender' ? ` <span class="muted">(${esc(f.how)})</span>` : ''}</span>` : `<span class="pill a small" title="${esc(f.how || '')}">Needs sorting</span>`}
               <select class="mail-pick" data-pick="${i}" aria-label="Company for ${esc(f.name)}"><option value="">${fid ? 'Change company…' : 'Choose company…'}</option>${ch.filter(x => x.id !== fid).map(x => `<option value="${x.id}">${esc(x.name)}${x.gstin ? ' · ' + esc(x.gstin) : ''}</option>`).join('')}</select></span>` : ''}</div>`; }).join('')}</div>
           <div class="mail-foot">${ts.length ? `<span class="small">✓ Marked data received: ${ts.map(t => `<a href="#/work" class="tag-link">${esc(t.return_name)} · ${esc(t.period)}</a>`).join(', ')}</span>`
             : `<span class="small muted">No “Pending data” work found for ${monthLbl(m.period)} — mark it on the work item if needed.</span>`}
@@ -6688,8 +6688,15 @@ VIEWS.inbox = async v => {
           md.el.addEventListener('click', ev => { const k = ev.target.closest('[data-k]'); if (k) { md.close(); res(k.dataset.k); } }); $$('[data-x]', md.el).forEach(x => x.addEventListener('click', () => res(null))); });
         if (!kind) return;
         b.disabled = true; b.textContent = 'Opening…';
+        let icid = mailFileClient(m, f);
+        if (!icid) {   // v141: file of a mail for several companies — choose the company for this import (the file stays unsorted)
+          const ch = mailChoices(m).filter(x => x.gstin); if (!ch.length) throw new Error('Choose the company for this file first');
+          icid = await new Promise(res => { const md = modal('Import for which company?', `<p class="small" style="margin-top:0">${esc(f.name)}</p>${ch.map(x => `<button type="button" class="btn" style="display:block;width:100%;margin:6px 0;text-align:left" data-co="${x.id}"><b>${esc(x.name)}</b> <span class="muted small">${esc(x.gstin)}</span></button>`).join('')}
+            <p class="muted small">For a register with a Branch column, you pick the branch next.</p>`, { saveText: 'Cancel', onSave: () => res(null) });
+            md.el.addEventListener('click', ev => { const k = ev.target.closest('[data-co]'); if (k) { md.close(); res(k.dataset.co); } }); $$('[data-x]', md.el).forEach(x => x.addEventListener('click', () => res(null))); });
+          if (!icid) { b.disabled = false; b.textContent = 'Import for a company…'; return; }
+        }
         const file = await openMailFile(f.path, true);
-        const icid = mailFileClient(m, f);
         pendingGstImport = { client: icid, month: m.period.slice(0, 7), kind, file, mailId: m.id };
         grClient = icid; grMonth = m.period.slice(0, 7); grTab = kind === 'sales' ? 'g1' : 'recon'; grOv = false; grPos = null;
         location.hash = '#/gst';
@@ -7986,7 +7993,22 @@ VIEWS.gst = async v => {
   }
   // sales file → GSTR-1 entry (check there, Save pushes it to the draft GSTR-3B)
   async function salesToG1(f) {
-    const sheets = await readSheets(f), mLabel = (() => { const [y, m] = grMonth.split('-'); return `${MONTHS[+m - 1]} ${y}`; })();
+    let sheets = await readSheets(f);
+    const B = SALESIN.branches(sheets);
+    if (B && B.list.length > 1) {   // v141: one register for several branches / GSTINs — read only this company's branch
+      const key = 'jlr-sales-branch-' + c.id; let saved = []; try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch { saved = []; }
+      const st = String(c.gstin || '').slice(0, 2), guess = b => { if (saved.length) return saved.includes(b); const U = b.toUpperCase();
+        const code = Object.keys(CITY_STATE).find(k => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(U)); return !!(code && CITY_STATE[code] === st); };
+      const keep = await new Promise(res => { const m = modal('Which branch is this company?', `<p class="small" style="margin-top:0"><b>${esc(f.name)}</b> has sales of <b>${B.list.length}</b> branches. Tick the branch(es) of <b>${esc(c.name)}</b>${c.gstin ? ` · ${esc(c.gstin)}` : ''} — only those lines are read.</p>
+        ${B.list.map((x, i) => `<label class="chk"><input type="checkbox" data-bb="${i}" ${guess(x.b) ? 'checked' : ''}> <b>${esc(x.b)}</b> <span class="muted small">${x.n} line(s)</span></label>`).join('')}
+        <p class="muted small">Remembered for this company. The same file can be read for the other company from its own GST review (or Client mail → Import for a company).</p>`,
+        { saveText: 'Read these branches', onSave: el => { const k = B.list.filter((x, i) => $(`[data-bb="${i}"]`, el).checked).map(x => x.b); if (!k.length) throw new Error('Tick at least one branch'); res(k); } });
+        $$('[data-x]', m.el).forEach(b => b.addEventListener('click', () => res(null))); });
+      if (!keep) return false;
+      try { localStorage.setItem(key, JSON.stringify(keep)); } catch { /* ignore */ }
+      sheets = sheets.map(sh => sh === B.sh ? { ...sh, rows: SALESIN.onlyBranches(B, keep) } : sh);
+    }
+    const mLabel = (() => { const [y, m] = grMonth.split('-'); return `${MONTHS[+m - 1]} ${y}`; })();
     let res = SALESIN.read(sheets, { month: grMonth, drafts: false });
     if (res.skipped.draft && res.skipped.draft.n && confirm(`${res.skipped.draft.n} line(s) are DRAFT invoices (taxable ${gst$(res.skipped.draft.amt)}) — not yet issued.\n\nOK = include them\nCancel = leave them out`))
       res = SALESIN.read(sheets, { month: grMonth, drafts: true });
@@ -8998,6 +9020,49 @@ const SALESIN = (() => {
     skipped.month.amt = r2(skipped.month.amt);
     return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: 'Sales register (ERP sections B2B / Export / CRN)' };
   }
+  // ---- v141: line-wise sales register from an ERP (e.g. freight / logistics software): one row per invoice line, own rate per row ----
+  const LH = { no: ['voucher #', 'voucher no', 'invoice no', 'invoice number', 'bill no', 'document no', 'doc no'], d: ['voucher date', 'invoice date', 'bill date', 'document date', 'date'],
+    n: ['party name', 'customer name', 'buyer name', 'party', 'customer'], g: ['gst no', 'gstin', 'customer gstin', 'party gstin', 'gstin uin', 'gst number'],
+    tx: ['taxable value', 'taxable amount'], nt: ['non taxable', 'non taxable value', 'non taxable amount'], rate: ['rate', 'gst rate', 'tax rate', 'rate %', 'gst %'],
+    cg: ['cgst', 'cgst amount'], sg: ['s ugst', 'sgst', 'sgst ugst', 'sgst utgst', 'utgst', 'sgst amount'], ig: ['igst', 'igst amount'], cs: ['cess'], pos: ['place of supply'],
+    vt: ['voucher', 'document type', 'doc type', 'voucher type name'], cur: ['curr', 'currency'], rc: ['rcm y n', 'rcm', 'reverse charge'], br: ['branch'] };
+  const PQ = v => String(v ?? '').toLowerCase().replace(/[^a-z0-9%#]+/g, ' ').trim();   // like P, but keeps '#' (Voucher # ≠ Voucher)
+  const lineHead = r => { const h = (r || []).map(PQ), ix = k => LH[k].map(x => h.indexOf(x)).find(i => i >= 0) ?? -1;
+    const C = Object.fromEntries(Object.keys(LH).map(k => [k, ix(k)])); return C.no >= 0 && C.tx >= 0 && C.rate >= 0 && (C.cg >= 0 || C.ig >= 0) && C.d >= 0 ? C : null; };
+  const lineSheet = sheets => { for (const sh of sheets) for (let r = 0; r < Math.min((sh.rows || []).length, 15); r++) { const C = lineHead(sh.rows[r]); if (C) return { sh, r, C }; } return null; };
+  function fromLines(L, opts = {}) {
+    const { sh, r: h0, C } = L, rows = sh.rows, lines = [], skipped = { month: { n: 0, amt: 0 }, outScope: { n: 0, amt: 0 } }; let fileTax = 0;
+    for (let r = h0 + 1; r < rows.length; r++) {
+      const row = rows[r] || [], get = k => C[k] >= 0 ? row[C[k]] : '', no = String(get('no') ?? '').trim();
+      if (!no || /^(sub ?)?total/i.test(no)) continue;
+      const d = xdate(get('d')), txs = n(get('tx')), nt = Math.abs(n(get('nt'))), rate0 = n(get('rate')), cg = Math.abs(n(get('cg'))), sg = Math.abs(n(get('sg'))), ig = Math.abs(n(get('ig'))), cs = Math.abs(n(get('cs'))), tx = Math.abs(txs);
+      if (opts.month && d && d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += tx + nt; continue; }
+      const vt = String(get('vt') ?? '').toUpperCase(), cn = /CREDIT|\bCN\b|CRN/.test(vt) || txs < 0 || rate0 < 0, dn = !cn && /DEBIT|\bDN\b|DBN/.test(vt);
+      const g = String(get('g') ?? '').trim().toUpperCase(), pm = String(get('pos') ?? '').match(/^\s*(\d{1,2})/), pc = pm ? pm[1].padStart(2, '0') : '';
+      const cur = String(get('cur') ?? '').trim().toUpperCase(), foreign = !/^\d{2}[A-Z0-9]{13}$/.test(g) && (pc === '96' || pc === '97' || (!pc && cur && cur !== 'INR'));
+      const base = { d: d || '', no, ty: cn ? 'Credit Note' : dn ? 'Debit Note' : 'Invoice', name: String(get('n') ?? '').trim() };
+      if (/^\d{2}[A-Z0-9]{13}$/.test(g)) base.gstin = g; else if (!foreign && pc && stateOf(pc)) base.state = stateOf(pc).trim();
+      if (/^y/i.test(String(get('rc') ?? '').trim())) base.rc = 'Yes';
+      const tax = cg + sg + ig;
+      if (tx) { const o = { ...base, tx: r2(tx), rate: nearRate(Math.abs(rate0) || (tax / tx * 100)) }; if (cs) o.cess = cs; if (foreign) o.exp = ig ? 'Export - With GST' : 'Export - Without GST'; lines.push(o); }
+      if (nt) { if (foreign) lines.push({ ...base, tx: r2(nt), rate: 0, exp: 'Export - Without GST' });   // overseas invoice in foreign currency → export
+        else { skipped.outScope.n++; skipped.outScope.amt += nt; } }                                            // non-taxable (reimbursements) — left out, like Zoho "out of scope"
+      fileTax += (cn ? -1 : 1) * tax;
+    }
+    Object.values(skipped).forEach(x => { x.amt = r2(x.amt); });
+    return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: 'Sales register (line-wise, own rate per line)' };
+  }
+  // v141: a register for several branches / GSTINs (Branch column) — the branches and their line counts
+  function branches(sheets) {
+    for (const sh of sheets) for (let r = 0; r < Math.min((sh.rows || []).length, 15); r++) {
+      const k = (sh.rows[r] || []).map(P).findIndex(x => x === 'branch' || x === 'branch name' || x === 'branch code');
+      if (k < 0) continue;
+      const cnt = {}; (sh.rows || []).slice(r + 1).forEach(x => { const v = String((x || [])[k] ?? '').trim(); if (v && (x || []).filter(has).length > 3) cnt[v] = (cnt[v] || 0) + 1; });
+      return { sh, r, k, list: Object.entries(cnt).map(([b, n0]) => ({ b, n: n0 })) };
+    }
+    return null;
+  }
+  const onlyBranches = (B, keep) => B.sh.rows.filter((x, i) => i <= B.r || keep.includes(String((x || [])[B.k] ?? '').trim()));
   // ---- v96: Zoho invoice export cut into blocks (B2B / B2C / EXP / CRN), one row per item, no GSTIN / rate columns ----
   // GSTIN comes from the portal-format b2b / cdnr sheets of the same file (by invoice / note number); rate = tax ÷ taxable.
   const isZbHead = r => { const h = (r || []).map(P); return (h.includes('invoice number') && h.includes('gst treatment') && h.includes('taxable value')) || (h.includes('credit note number') && h.includes('total')); };
@@ -9051,9 +9116,10 @@ const SALESIN = (() => {
     const z = sheets.find(s => isZoho(s.rows || []));
     if (z) return fromZoho(z.rows, opts);
     const wb = fromWorkbook(sheets, opts); if (wb) return wb;
+    const ls = lineSheet(sheets); if (ls) { const lr = fromLines(ls, opts); if (lr.lines.length || lr.skipped.month.n) return lr; }   // v141
     return fromRegister((sheets[0] || {}).rows || [], opts);
   }
-  return { splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, read };
+  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, read };
 })();
 
 /* =====================================================================
@@ -10159,7 +10225,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v140';
+const APP_VER = 'jlr-shell-v141';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
