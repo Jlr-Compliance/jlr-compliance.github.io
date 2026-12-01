@@ -9151,7 +9151,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     const [k, , kind, w] = col, a = `data-r="${ri}" data-k="${k}" style="width:${w}px"`, val = v == null ? '' : v;
     if (Array.isArray(kind)) return `<select ${a}><option value=""></option>${kind.map(x => `<option ${String(x) === String(val) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
     if (kind === 'state') return `<select ${a}><option value=""></option>${G1L.states.map(s => s[1].trim()).map(x => `<option ${x === String(val).trim().toUpperCase() ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
-    if (kind === 'uqc') return `<select ${a}><option value=""></option>${G1L.uqc.map(x => `<option ${x === val ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
+    if (kind === 'uqc') return `<select ${a}><option value=""></option>${['NA', ...G1L.uqc.filter(x => x !== 'NA')].map(x => `<option ${x === val ? 'selected' : ''}>${x}</option>`).join('')}</select>`;   // v139: NA (services / SAC 99) first
     if (kind === 'date') return `<input type="date" ${a} value="${esc(val)}">`;
     return `<input ${a} value="${esc(val)}" ${kind === 'num' ? 'inputmode="decimal" class="r"' : ''} ${kind === 'gstin' ? 'maxlength="15" class="up"' : ''} spellcheck="false" autocomplete="off">`;
   }
@@ -9321,7 +9321,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     const src = (D.hsnB2B || D.hsnB2C)
       ? `<div class="note small">${[part('B2B'), part('B2C')].filter(Boolean).join('<br>')}<br><button class="link" data-hsnrows>Use sales rows instead</button></div>`
       : ev.hsn && ev.hsn.length ? `<div class="note small">The e-invoice Excel uploaded in step 1 (${esc(ev.file || '')}) has the <b>B2B HSN summary</b> — ${ev.hsn.length} row(s), taxable ${gst$(ev.hsn.reduce((a, e) => a + n(e.t), 0))}. <button class="btn sm primary" data-hsneinv>Use it for B2B</button></div>` : '';
-    const uq = (sel) => `<select data-hsnu style="width:auto">${['', ...G1L.uqc].map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u || '— unit —'}</option>`).join('')}</select>`;
+    const uq = (sel) => `<select data-hsnu style="width:auto">${['', 'NA', ...G1L.uqc.filter(x => x !== 'NA')].map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u === 'NA' ? 'NA (services)' : u || '— unit —'}</option>`).join('')}</select>`;
     body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item. <button class="btn sm" data-hsnfile>B2B HSN from e-invoice Excel…</button> <button class="btn sm primary" data-hsnlive title="Reads the month's Sales and Credit Note vouchers from Tally Prime on this computer (JLR add-on)">HSN from Tally (live)</button> <button class="btn sm" data-hsntally title="Tally Prime: Display → Statutory reports → GST → GSTR-1 → HSN/SAC Summary → Alt+E (Export) → Excel">HSN from Tally report (Excel)…</button></p>
       ${src}${blank.length ? `<div class="note warn small"><b>${blank.length} group(s) have no HSN.</b> Type the HSN / SAC (and unit, quantity if you have them) and press <b>Apply</b> — it is put on every sales row of that group. Then Save.</div>` : ''}
       <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
@@ -10159,7 +10159,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v138';
+const APP_VER = 'jlr-shell-v139';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
