@@ -7034,7 +7034,7 @@ VIEWS.gst = async v => {
         const cmpT = ev && wB2B ? GR.r2(wB2B.t - ev.t) : null, cmpX = ev && wB2B ? GR.r2(gTax(wB2B) - gTax(ev)) : null;
         content = `<div class="grcs">${salesChip}
           <div class="grc ${ev ? 'ok' : ''}"><span class="grc-i" aria-hidden="true">${ev ? '✓' : '○'}</span><div class="grc-b"><b>E-invoice (from GST portal)</b><small>${ev ? `${ev.n || 0} invoices · taxable ${gst$(ev.t)} · tax ${gst$(gTax(ev))}${ev.rows ? ` · ${esc(ev.file || 'file')}${ev.cnl ? ` · ${ev.cnl} cancelled` : ''}` : ' · totals typed in'}` : 'Not added'}</small></div>
-            <div class="grc-a"><button class="btn sm" data-einvup>${ev && ev.rows ? 'Replace file' : 'Upload e-invoice file'}</button>${ev && ev.rows ? '' : `<button class="link small" data-einv>${ev ? 'Edit totals' : 'Type totals'}</button>`}${ev ? '<button class="link small danger-t" data-einvclr>Remove</button>' : ''}</div></div></div>
+            <div class="grc-a"><button class="btn sm" data-einvpull title="Use the GSTR-1 B2B list the JLR GST helper read from the portal">From GST portal</button><button class="btn sm" data-einvup>${ev && ev.rows ? 'Replace file' : 'Upload e-invoice file'}</button>${ev && ev.rows ? '' : `<button class="link small" data-einv>${ev ? 'Edit totals' : 'Type totals'}</button>`}${ev ? '<button class="link small danger-t" data-einvclr>Remove</button>' : ''}</div></div></div>
           ${ev && ev.rows ? einvPanel(ev) : ev ? (wB2B ? `<p class="small ${Math.abs(cmpT) > 1 || Math.abs(cmpX) > 1 ? 'late' : 'ok-t'}" style="margin:8px 0 0">${Math.abs(cmpT) > 1 || Math.abs(cmpX) > 1 ? `E-invoice vs our workings (B2B + SEZ + exports): taxable differs by ${gst$(cmpT)}, tax by ${gst$(cmpX)} — check before step 2.` : 'E-invoice totals match our workings (B2B + SEZ + exports) ✓'}</p>`
             : '<p class="muted small" style="margin:8px 0 0">E-invoice totals are compared with the workings once the sales rows are saved.</p>') : ''}
           <div id="grOut" style="margin-top:12px"></div>`;
@@ -8046,18 +8046,41 @@ VIEWS.gst = async v => {
     if (!EINV.isFile(shs)) { toast('No e-invoice columns found (document / invoice number, taxable value, IRN or buyer GSTIN). Download the e-invoice Excel from the GST portal (GSTR-1 → e-invoice details) or the e-invoice portal report.', true); return; }
     const R = EINV.read(shs, grMonth);
     if (!R.rows.length) { toast(R.skipped.month ? `No e-invoices dated in ${monthLabel(grMonth)} — ${R.skipped.month} row(s) are from other months` : 'No e-invoices found in the file', true); return; }
+    await einvSave(R, f.name);
+    toast(`E-invoice file read: ${inv.length} invoice(s)${einv.notes ? `, ${einv.notes} note(s)` : ''}${einv.cnl ? `, ${einv.cnl} cancelled` : ''}${R.skipped.month ? ` · ${R.skipped.month} row(s) from other months left out` : ''}`);
+  }
+  async function einvSave(R, file, extra = {}) {
     const act = R.rows.filter(x => !x.cnl), inv = act.filter(x => x.ty === 'Invoice'), tot = k => GR.r2(inv.reduce((a, x) => a + (x[k] || 0), 0));
     const einv = { n: inv.length, t: tot('tx'), ig: tot('ig'), cg: tot('cg'), sg: tot('sg'), cs: tot('cs'), notes: act.length - inv.length, cnl: R.rows.length - act.length,
       rows: R.rows.map(x => ({ k: x.k, ty: x.ty, no: x.no, d: x.d, g: x.g, nm: x.nm, tx: x.tx, tax: x.tax, irn: x.irn, ...(x.cnl ? { cnl: true } : {}) })),
-      file: f.name, other: R.skipped.month, at: new Date().toISOString(), by: me.id };
+      file, other: R.skipped.month, at: new Date().toISOString(), by: me.id, ...extra };
     grEinvF = '';
     await save({ reco: { ...(row.reco || {}), einv } });
-    toast(`E-invoice file read: ${inv.length} invoice(s)${einv.notes ? `, ${einv.notes} note(s)` : ''}${einv.cnl ? `, ${einv.cnl} cancelled` : ''}${R.skipped.month ? ` · ${R.skipped.month} row(s) from other months left out` : ''}`);
+    return einv;
+  }
+  // v130: e-invoices from the GSTR-1 B2B list the JLR GST helper read from the portal (auto-populated e-invoices carry irn / srctyp)
+  async function einvPull() {
+    const r = await safe(sb.from('gst_portal_pulls').select('data,pulled_at').eq('client_id', c.id).eq('period', period).eq('kind', 'gstr1_b2b').maybeSingle());
+    if (r.error || !r.data) return toast(`No GSTR-1 B2B list from the portal yet for ${monthLabel(grMonth)}. Log in to the GST portal as ${c.name}, open the JLR panel and run Fetch (step "GSTR-1 summary + B2B invoices"), then click again.`, true);
+    const all = YR.rows('B2B', r.data.data), when = r.data.pulled_at ? new Date(r.data.pulled_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+    const L = all.filter(x => (x.irn || /e-?inv/i.test(x.srct || '')) && !/^[CD]$/.test(x.ty || ''));
+    if (!L.length) return toast(all.length ? `The portal's B2B list (${all.length} invoices, read ${when}) has no IRN on any invoice — upload the e-invoice Excel instead.` : `The portal's B2B list (read ${when}) is empty.`, true);
+    const rows = [], skipped = { month: 0 };
+    L.forEach(x => { x.d = x.d instanceof Date && !isNaN(x.d) ? iso(x.d) : (typeof x.d === 'string' ? x.d : '');   // YR.rows gives Date objects
+      if (x.d && x.d.slice(0, 7) !== grMonth) { skipped.month++; return; }
+      const tax = GR.r2(Math.abs(x.ig) + Math.abs(x.cg) + Math.abs(x.sg) + Math.abs(x.cs));
+      rows.push({ k: EINV.key('Invoice', x.no), ty: 'Invoice', no: x.no, d: x.d, g: x.g, nm: x.n, tx: GR.r2(Math.abs(x.t)), tax, ig: Math.abs(x.ig), cg: Math.abs(x.cg), sg: Math.abs(x.sg), cs: Math.abs(x.cs), irn: x.irn || '' }); });
+    const map = new Map(); rows.forEach(x => { const o = map.get(x.k); if (o) { ['tx', 'tax', 'ig', 'cg', 'sg', 'cs'].forEach(h => o[h] = GR.r2(o[h] + x[h])); } else map.set(x.k, { ...x }); });
+    const R = { rows: [...map.values()], skipped };
+    if (!R.rows.length) return toast(`No e-invoices dated in ${monthLabel(grMonth)} in the portal's B2B list (read ${when})`, true);
+    const e = await einvSave(R, `GST portal — GSTR-1 B2B with IRN (read ${when})`, { only: 'B2B', src: 'portal' });
+    toast(`E-invoices from the portal: ${e.n} B2B invoice(s) with IRN (read ${when}). Credit notes and exports are not in this list — upload the e-invoice Excel to check those.`);
   }
   const EINV_TIP = { amt: 'Taxable or tax differs — correct the sales register / GSTR-1 entry, or the e-invoice (credit / debit note)', gst: 'Customer GSTIN differs — check which is right; GSTR-1 shows the e-invoice GSTIN',
     noBook: 'E-invoice issued but not in the sales register — add it, or check with the client (cancel only within 24 h of IRN)', noEinv: 'No e-invoice found — generate the IRN, or check the number / month', cnl: 'IRN cancelled but still in the sales register — remove it or issue a new e-invoice', ok: '' };
+  const einvBooks = ev => { const B = EINV.books(row, c); return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.filter(b => b.ty === 'Invoice' && ['B2B', 'SEZ'].includes(b.tb)), only: true } : B; };
   function einvPanel(ev) {
-    const B = EINV.books(row, c);
+    const B = einvBooks(ev);
     if (!B.rows.length) return '<p class="muted small" style="margin:8px 0 0">Upload the sales register (or save the GSTR-1 entry) to compare it with the e-invoices document by document.</p>';
     const R = EINV.compare(ev.rows, B.rows), K = Object.keys(EINV.ST);
     if (!K.includes(grEinvF)) grEinvF = K.find(k => k !== 'ok' && R.cnt[k]) || 'ok';
@@ -8066,7 +8089,7 @@ VIEWS.gst = async v => {
     const cell = (b, e, k) => { const bv = b ? b[k] : null, evv = e ? e[k] : null, diff = bv != null && evv != null && Math.abs(bv - evv) > 1;
       return `<td class="num">${bv != null ? gst$(bv) : '—'}</td><td class="num ${diff ? 'late' : ''}">${evv != null ? gst$(evv) : '—'}</td>`; };
     return `<div class="einv-cmp" style="margin-top:12px">
-      <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.length} B2B / SEZ / export / note documents) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
+      <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.length} ${B.only ? 'B2B / SEZ invoices — from the portal list, so credit notes and exports are not checked' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
       <div class="rc-f" role="tablist">${K.map(k => `<button role="tab" aria-selected="${grEinvF === k}" class="rc-fb ${grEinvF === k ? 'on' : ''}" data-einvf="${k}">${EINV.ST[k]} · ${R.cnt[k]}</button>`).join('')}
         <span class="spacer"></span><button class="btn sm" data-einvxl>Download Excel</button></div>
       ${EINV_TIP[grEinvF] ? `<p class="muted small" style="margin:0 0 6px">${EINV_TIP[grEinvF]}</p>` : ''}
@@ -8080,7 +8103,7 @@ VIEWS.gst = async v => {
   }
   async function einvExcel() {
     const ev = (row.reco || {}).einv; if (!ev || !ev.rows) return;
-    const B = EINV.books(row, c), R = EINV.compare(ev.rows, B.rows), X = await loadXlsx(), wb = X.utils.book_new();
+    const B = einvBooks(ev), R = EINV.compare(ev.rows, B.rows), X = await loadXlsx(), wb = X.utils.book_new();
     const aoa = [['Status', 'Type', 'Document no', 'Date (books)', 'Date (e-invoice)', 'Customer', 'GSTIN (books)', 'GSTIN (e-invoice)', 'Taxable (books)', 'Taxable (e-invoice)', 'Tax (books)', 'Tax (e-invoice)', 'Taxable difference', 'Tax difference', 'IRN', 'What to do']];
     const order = [...Object.keys(EINV.ST).filter(k => k !== 'ok'), 'ok'];   // problems first
     R.list.slice().sort((a, b) => order.indexOf(a.st) - order.indexOf(b.st)).forEach(x => { const b = x.b || {}, e = x.e || {}, d = x.b || x.e;
@@ -8141,6 +8164,7 @@ VIEWS.gst = async v => {
     if ('einv' in d) { einvDialog(); return; }
     if (d.tally) { b.disabled = true; try { await fromTally(d.tally); } catch (err) { toast(friendly(err), true); } finally { b.disabled = false; } return; }
     if (d.payopen) { PAY.S.cid = d.payopen; PAY.S.f = ''; location.hash = '#/payables'; return; }
+    if ('einvpull' in d) { b.disabled = true; try { await einvPull(); } catch (err) { toast(friendly(err), true); } finally { b.disabled = false; } return; }
     if ('einvup' in d) { b.disabled = true; try { await einvUpload(); } catch (err) { toast(friendly(err), true); } finally { b.disabled = false; } return; }
     if (d.einvf) { grEinvF = d.einvf; render(); return; }
     if ('einvxl' in d) { einvExcel().catch(err => toast(friendly(err), true)); return; }
@@ -9920,7 +9944,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v129';
+const APP_VER = 'jlr-shell-v130';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
