@@ -9526,10 +9526,19 @@ async function fillGstWorkings(XP, templateBytes, data) {
     }
     if (!lines.length) continue;
     turnover[mi] = r2(lines.reduce((a, l) => a + l.signedTx, 0));
+    // v136: "Available in E invoice" — from the e-invoice data saved in GST review (Excel from the portal / GSTR-1 B2B list)
+    const ev = (m.reco || {}).einv, eMap = new Map(((ev && ev.rows) || []).map(x => [x.k, x]));
+    const einvOf = l => {
+      if (!/^(B2B|SEZWP|SEZWOP|EXPWP|EXPWOP|DE)$/.test(l.st) || / — total \(/.test(l.no)) return 'NA';   // B2C / totals: e-invoice not applicable
+      if (!ev) return undefined;                                                                          // no e-invoice data for the month — left blank
+      if (ev.only === 'B2B' && l.doc !== 'Invoice') return undefined;                                 // portal list has invoices only
+      const x = eMap.get(EINV.key(l.doc, l.no));
+      return x && !x.cnl ? 'Yes' : 'No';                                                                  // the sheet's list: Yes / No / NA (cancelled IRN = No)
+    };
     for (const l of lines) {
       sno++;
       const vals = { A: mName, B: sno, C: l.no, E: l.gstin || undefined, F: l.name, G: l.hsn || undefined, H: l.qty ?? undefined, I: l.uqc || undefined, J: l.pos || undefined,
-        K: l.tx, L: l.rate ?? undefined, M: l.ig, N: l.cg, O: l.sg, Q: l.te, S: l.tms || undefined, T: l.rc, U: l.reg, V: l.sales, W: l.doc, X: l.st, Y: 'NA' };
+        K: l.tx, L: l.rate ?? undefined, M: l.ig, N: l.cg, O: l.sg, Q: l.te, S: l.tms || undefined, T: l.rc, U: l.reg, V: l.sales, W: l.doc, X: l.st, Y: einvOf(l) };
       for (const [c, v] of Object.entries(vals)) if (v !== undefined && v !== '') g.cell(`${c}${r}`).value(v);
       const dt = toDate(l.d); if (dt) { const dc = g.cell(`D${r}`); dc.value(dt); dc._styleId = dateStyle; }
       g.cell(`P${r}`).formula(`K${r}+SUM(M${r}:O${r})`);
@@ -10091,7 +10100,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v135';
+const APP_VER = 'jlr-shell-v136';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
