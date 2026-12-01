@@ -7161,7 +7161,7 @@ VIEWS.gst = async v => {
       }
       if (act === 'undraft') { if (!confirm('Remove the portal draft PDF?')) return; await REV.clearDraft(c, period, kind); }
       if (act === 'send') {
-        if (kind === 'gstr1' && !(row.sales || row.g1)) throw new Error('Add the sales register or the GSTR-1 entry first');
+        if (kind === 'gstr1' && !(row.sales || row.g1) && !nilOf('gstr1')) throw new Error('Add the sales register or the GSTR-1 entry first — or, if there are no sales this month, click "Mark as Nil return" at the top of the GSTR-1 workspace');   // v140: nil GSTR-1 can be sent
         if (!(rev && rev.draft) && !confirm(`No ${K.label} draft from the portal is added.\n\nSend with the tracker's own summary PDF (portal format) instead?`)) return;
         await REV.send({ kind, c, period, row, sm, st, D3, rev });
         toast(`${K.label} sent to ${(REV.senior() || {}).full_name || 'the senior'} for verification`);
@@ -10159,7 +10159,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v139';
+const APP_VER = 'jlr-shell-v140';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
