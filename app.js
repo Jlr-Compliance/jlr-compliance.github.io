@@ -8006,7 +8006,7 @@ VIEWS.gst = async v => {
     if (!confirm(`${f.name} — ${res.source}\n\n${C.length} lines: ${Object.entries(tab).map(([k, v]) => `${k} ${v}`).join(' · ')}\nTaxable value: ${gst$(taxable)}${nilAmt ? `\nNil / exempt / non-GST: ${gst$(nilAmt)}` : ''}\nGST worked out: ${gst$(tax)} · GST in file: ${gst$(res.fileTax)}${diff > 1 ? '  ⚠ check' : '  ✓'}`
       + `${left.length ? `\n\nLeft out:\n• ${left.join('\n• ')}` : ''}${bad ? `\n\n${bad} row(s) need a correction — shown in red in GSTR-1 entry.` : ''}\n\nLoad into GSTR-1 entry? Check the rows there, then Save to update the draft GSTR-3B.`)) return false;
     const key = c.id + '|' + period, g = row.g1 || {};
-    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), dirty: false };
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, dirty: false };
     G1U.init(cur);
     if (cur.sales.some(r => Object.keys(r).length) && !confirm('Replace the sales rows already in GSTR-1 entry with these?')) return false;
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));   // v70: the upload can be undone in GSTR-1 entry
@@ -8049,8 +8049,10 @@ VIEWS.gst = async v => {
     if (!EINV.isFile(shs)) { toast('No e-invoice columns found (document / invoice number, taxable value, IRN or buyer GSTIN). Download the e-invoice Excel from the GST portal (GSTR-1 → e-invoice details) or the e-invoice portal report.', true); return; }
     const R = EINV.read(shs, grMonth);
     if (!R.rows.length) { toast(R.skipped.month ? `No e-invoices dated in ${monthLabel(grMonth)} — ${R.skipped.month} row(s) are from other months` : 'No e-invoices found in the file', true); return; }
-    await einvSave(R, f.name);
-    toast(`E-invoice file read: ${inv.length} invoice(s)${einv.notes ? `, ${einv.notes} note(s)` : ''}${einv.cnl ? `, ${einv.cnl} cancelled` : ''}${R.skipped.month ? ` · ${R.skipped.month} row(s) from other months left out` : ''}`);
+    const H = EINV.hsn(shs), hOk = H && H.rows.length && (!H.fp || H.fp === grMonth.slice(5, 7) + grMonth.slice(0, 4));
+    const einv = await einvSave(R, f.name, hOk ? { hsn: H.rows } : {});
+    if (hOk) toast(`The file also has the B2B HSN summary (${H.rows.length} row${H.rows.length > 1 ? 's' : ''}) — GSTR-1 entry → HSN tab → "Use it for B2B"`);
+    toast(`E-invoice file read: ${einv.n} invoice(s)${einv.notes ? `, ${einv.notes} note(s)` : ''}${einv.cnl ? `, ${einv.cnl} cancelled` : ''}${R.skipped.month ? ` · ${R.skipped.month} row(s) from other months left out` : ''}`);
   }
   async function einvSave(R, file, extra = {}) {
     const act = R.rows.filter(x => !x.cnl), inv = act.filter(x => x.ty === 'Invoice'), tot = k => GR.r2(inv.reduce((a, x) => a + (x[k] || 0), 0));
@@ -8580,6 +8582,11 @@ const G1 = (() => {
       const hs = String(r.hsn ?? '').trim(), uqc = /^99/.test(hs) ? 'NA' : (r.uqc || 'NA'), rate = has(r.nil) ? 0 : n(r.rate), k = [tab, hs, rate, uqc].join('|');   // v132: no "undefined"
       const h = hsn[k] = hsn[k] || { ...Z(), q: 0 }; add(h, x, x.sign); h.q = r2(h.q + x.sign * n(r.qty));
     });
+    if (g1.hsnB2B && g1.hsnB2B.length) {   // v133: B2B HSN taken from the portal's e-invoice Excel
+      Object.keys(hsn).filter(k => k.startsWith('B2B|')).forEach(k => delete hsn[k]);
+      g1.hsnB2B.forEach(e => { const k = ['B2B', e.hsn, +e.rt || 0, /^99/.test(e.hsn) ? 'NA' : (e.uqc || 'NA')].join('|'), h = hsn[k] = hsn[k] || { ...Z(), q: 0, desc: e.desc || '', src: 'einv' };
+        h.n++; ['t', 'ig', 'cg', 'sg', 'cs', 'q'].forEach(f => { h[f] = r2(h[f] + n(e[f])); }); });
+    }
     A.filter(o => o.x && o.x.ok).forEach(({ x }) => add(T(x.table), x));
     V.filter(o => o.x && o.x.ok).forEach(({ row: r, x }) => add(T(/11B/.test(r.ty) ? 'AT_ADJ' : 'AT'), x));
     const payable = Z(); ok.forEach(({ row: r, x }) => { if (x.table === 'NIL') return; add(payable, r.rc === 'Yes' ? { ...x, ig: 0, cg: 0, sg: 0, cs: 0 } : x, x.sign); });
@@ -8657,6 +8664,26 @@ const EINV = (() => {
     return null;
   }
   const isFile = sheets => sheets.some(s => !!head(s.rows || []));
+  // v133: the portal's e-invoice Excel has an "hsn(b2b)" sheet — HSN-wise summary of the B2B e-invoices (auto-populated in GSTR-1 Table 12 B2B)
+  function hsn(sheets) {
+    const sh = sheets.find(x => /hsn/i.test(x.name || '') && /b2b/i.test(x.name || '')) || sheets.find(x => (x.rows || []).slice(0, 5).some(r => /hsn.*\(?b2b/i.test(P((r || []).join(' ')))));
+    if (!sh) return null;
+    const rows = sh.rows || []; let r0 = -1, h = [];
+    for (let r = 0; r < Math.min(rows.length, 12); r++) { h = (rows[r] || []).map(P); if (h.includes('hsn') && h.some(x => /taxable/.test(x))) { r0 = r; break; } }
+    if (r0 < 0) return null;
+    const ix = (...a) => { for (const nm of a) { const k = h.indexOf(nm); if (k >= 0) return k; } return -1; };
+    const C = { hsn: ix('hsn'), desc: ix('description'), uqc: ix('uqc'), q: ix('total quantity', 'quantity'), t: ix('total taxable value', 'taxable value'), rt: ix('rate', 'rate %'),
+      ig: ix('integrated tax', 'igst'), cg: ix('central tax', 'cgst'), sg: ix('state ut tax', 'sgst'), cs: ix('cess', 'cess amount') };
+    const g = (row, k) => C[k] >= 0 ? row[C[k]] : '';
+    const out = [];
+    for (let r = r0 + 1; r < rows.length; r++) { const row = rows[r] || [], code = String(g(row, 'hsn') ?? '').replace(/\s/g, '');
+      if (!/^\d{2,8}$/.test(code)) continue;
+      out.push({ hsn: code, desc: String(g(row, 'desc') ?? '').replace(/\s+/g, ' ').trim(), uqc: String(g(row, 'uqc') ?? '').trim().toUpperCase() || 'NA', q: r2(n(g(row, 'q'))), t: r2(n(g(row, 't'))),
+        rt: r2(n(g(row, 'rt'))), ig: r2(n(g(row, 'ig'))), cg: r2(n(g(row, 'cg'))), sg: r2(n(g(row, 'sg'))), cs: r2(n(g(row, 'cs'))) }); }
+    let fp = '';
+    sheets.forEach(x => (x.rows || []).slice(0, 15).forEach(r => { if (/tax period/i.test(String((r || [])[0] || ''))) fp = String((r || []).filter(v => v != null && v !== '')[1] || '').replace(/\D/g, ''); }));
+    return { rows: out, fp };   // fp = MMYYYY from the "Read me" sheet, if there
+  }
   // → { rows: [{ k, ty, no, d, g, nm, tx, tax, irn, cnl }], skipped: { month, nil }, hasIrn }
   function read(sheets, month) {
     const map = new Map(), skipped = { month: 0, blank: 0 }; let hasIrn = false, kinds = [];
@@ -8707,7 +8734,7 @@ const EINV = (() => {
     const cnt = Object.fromEntries(Object.keys(ST).map(k => [k, list.filter(x => x.st === k).length]));
     return { list, cnt, cancelled: E.filter(e => e.cnl).length };
   }
-  return { isFile, read, books, compare, ST, key };
+  return { isFile, read, books, compare, ST, key, hsn };
 })();
 
 const SALESIN = (() => {
@@ -9000,7 +9027,7 @@ const g1Drafts = {};
 const g1Flt = {};   // v83: GSTR-1 entry filters per tab (sales / amend / adv)
 // v70: undo for GSTR-1 entry edits not yet saved — one step per burst of typing / paste / upload / row delete
 const G1U = {
-  snap: D => JSON.stringify({ sales: D.sales, amend: D.amend, adv: D.adv, docs: D.docs }),
+  snap: D => JSON.stringify({ sales: D.sales, amend: D.amend, adv: D.adv, docs: D.docs, hsnB2B: D.hsnB2B || null }),
   init(D) { if (!D.hist) { D.hist = []; D.last = this.snap(D); D.saved = D.last; } },
   mark(D) {   // call after a change; keeps the state from before this burst
     this.init(D); if (!D.burst) { D.hist.push(D.last); if (D.hist.length > 30) D.hist.shift(); D.burst = true; }
@@ -9008,7 +9035,7 @@ const G1U = {
   },
   undo(D) {
     this.init(D); clearTimeout(D.tm); D.burst = false; const prev = D.hist.pop(); if (!prev) return false;
-    const o = JSON.parse(prev); Object.assign(D, { sales: o.sales, amend: o.amend, adv: o.adv, docs: o.docs }); D.last = prev; D.dirty = prev !== D.saved; return true;
+    const o = JSON.parse(prev); Object.assign(D, { sales: o.sales, amend: o.amend, adv: o.adv, docs: o.docs, hsnB2B: o.hsnB2B || null }); D.last = prev; D.dirty = prev !== D.saved; return true;
   },
   saved(D) { this.init(D); clearTimeout(D.tm); D.burst = false; D.last = D.saved = this.snap(D); D.hist = []; }
 };
@@ -9057,7 +9084,7 @@ function learnSales(c, D) {
 }
 function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {   // v57: mode 'data' = step 1 (templates only), 'work' = step 2 (the sheet)
   const row = getRow(), key = c.id + '|' + row.period;
-  if (!g1Drafts[key]) { const g = row.g1 || {}; g1Drafts[key] = { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), dirty: false }; }
+  if (!g1Drafts[key]) { const g = row.g1 || {}; g1Drafts[key] = { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, dirty: false }; }
   const D = g1Drafts[key]; G1U.init(D);
   const COLS = { sales: G1.SALES, amend: G1.AMEND, adv: G1.ADV };
   const own = String(c.gstin || '').slice(0, 2);
@@ -9250,13 +9277,32 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
   }
   function drawHsn() {
     const s = sm(), E = Object.entries(s.hsn).sort(), blank = E.filter(([k]) => !k.split('|')[1]);
+    const r2 = GR.r2, n = v => +v || 0, pickFile = async a => ((await pickFiles(a)) || [])[0];
+    const ev = ((getRow().reco || {}).einv || {}), sumB2B = H => r2(Object.entries(H).filter(([k]) => k.startsWith('B2B|')).reduce((a, [, x]) => a + x.t, 0));
+    const fromRows = D.hsnB2B ? sumB2B(G1.summary({ ...D, hsnB2B: null }, c).hsn) : 0, fromE = D.hsnB2B ? r2(D.hsnB2B.reduce((a, e) => a + n(e.t), 0)) : 0;
+    const src = D.hsnB2B
+      ? `<div class="note small">✓ <b>B2B HSN is from the e-invoice Excel</b> (GST portal) — ${D.hsnB2B.length} row(s), taxable ${gst$(fromE)}.
+          ${Math.abs(fromE - fromRows) > 1 ? `<br><b class="late">B2B sales rows here add up to ${gst$(fromRows)} — difference ${gst$(fromE - fromRows)}.</b> Invoices without e-invoice (or not yet auto-populated) are not in the portal's HSN; add them in the portal or switch back.` : ' Matches the B2B sales rows.'}
+          <button class="link" data-hsnrows>Use sales rows instead</button></div>`
+      : ev.hsn && ev.hsn.length ? `<div class="note small">The e-invoice Excel uploaded in step 1 (${esc(ev.file || '')}) has the <b>B2B HSN summary</b> — ${ev.hsn.length} row(s), taxable ${gst$(ev.hsn.reduce((a, e) => a + n(e.t), 0))}. <button class="btn sm primary" data-hsneinv>Use it for B2B</button></div>` : '';
     const uq = (sel) => `<select data-hsnu style="width:auto">${['', ...G1L.uqc].map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u || '— unit —'}</option>`).join('')}</select>`;
-    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item.</p>
-      ${blank.length ? `<div class="note warn small"><b>${blank.length} group(s) have no HSN.</b> Type the HSN / SAC (and unit, quantity if you have them) and press <b>Apply</b> — it is put on every sales row of that group. Then Save.</div>` : ''}
+    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item. <button class="btn sm" data-hsnfile>B2B HSN from e-invoice Excel…</button></p>
+      ${src}${blank.length ? `<div class="note warn small"><b>${blank.length} group(s) have no HSN.</b> Type the HSN / SAC (and unit, quantity if you have them) and press <b>Apply</b> — it is put on every sales row of that group. Then Save.</div>` : ''}
       <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
         ${E.map(([k, x]) => { const [tb, h, r, u] = k.split('|');
-          const hc = h ? esc(h) : `<span style="white-space:nowrap"><input data-hsnh placeholder="HSN / SAC" inputmode="numeric" maxlength="8" style="width:96px"> ${uq(u === 'NA' ? '' : u)} <input data-hsnq placeholder="Qty" inputmode="decimal" style="width:70px"> <button class="btn sm" data-hsnset="${esc(k)}">Apply</button></span>`;
+          const hc = h ? esc(h) + (x.desc ? `<div class="muted small">${esc(x.desc)}</div>` : '') : `<span style="white-space:nowrap"><input data-hsnh placeholder="HSN / SAC" inputmode="numeric" maxlength="8" style="width:96px"> ${uq(u === 'NA' ? '' : u)} <input data-hsnq placeholder="Qty" inputmode="decimal" style="width:70px"> <button class="btn sm" data-hsnset="${esc(k)}">Apply</button></span>`;
           return `<tr${h ? '' : ' class="warn-row"'}><td>${tb}</td><td>${hc}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
+    const useE = (L, how) => { D.hsnB2B = L.map(e => ({ ...e })); dirty(); draw(); toast(`B2B HSN: ${L.length} row(s) from ${how} — Save to keep it`); };
+    $$('[data-hsneinv]', body).forEach(b => b.addEventListener('click', () => useE(ev.hsn, 'the e-invoice Excel')));
+    $$('[data-hsnrows]', body).forEach(b => b.addEventListener('click', () => { D.hsnB2B = null; dirty(); draw(); toast('B2B HSN worked out from the sales rows again — Save to keep it'); }));
+    $$('[data-hsnfile]', body).forEach(b => b.addEventListener('click', async () => {
+      const f = await pickFile('.xlsx,.xls'); if (!f) return;
+      let shs; try { shs = await readSheets(f); } catch (e) { return toast('Could not read the file: ' + friendly(e), true); }
+      const H = EINV.hsn(shs); if (!H || !H.rows.length) return toast('No "hsn(b2b)" sheet with HSN rows in this file — download the e-invoice Excel from GST portal → GSTR-1 → e-invoice details', true);
+      const per = getRow().period, want = per.slice(5, 7) + per.slice(0, 4);
+      if (H.fp && H.fp !== want && !confirm(`This file is for tax period ${H.fp.slice(0, 2)}/${H.fp.slice(2)}, not ${monthLabel(per.slice(0, 7))}. Use it anyway?`)) return;
+      useE(H.rows, f.name);
+    }));
     $$('[data-hsnset]', body).forEach(b => b.addEventListener('click', () => {
       const tr = b.closest('tr'), h = $('[data-hsnh]', tr).value.replace(/\s/g, ''), u = $('[data-hsnu]', tr).value, q = parseFloat($('[data-hsnq]', tr).value.replace(/,/g, ''));
       if (!/^\d{4,8}$/.test(h)) return toast('HSN / SAC must be 4 to 8 digits', true);
@@ -9346,7 +9392,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     }
     if ('g1save' in d) {
       const clean = list => list.filter(r => Object.keys(r).length);
-      const g1 = { sales: clean(D.sales), amend: clean(D.amend), adv: clean(D.adv), docs: D.docs.filter(x => x.from || x.to || x.total || x.cancelled), at: new Date().toISOString(), by: me.id };
+      const g1 = { sales: clean(D.sales), amend: clean(D.amend), adv: clean(D.adv), docs: D.docs.filter(x => x.from || x.to || x.total || x.cancelled), ...(D.hsnB2B && D.hsnB2B.length ? { hsnB2B: D.hsnB2B } : {}), at: new Date().toISOString(), by: me.id };
       const reg = G1.toRegister(G1.calcSales(g1.sales, own, c.gstin));
       const cur = getRow().sales;
       const patch = { g1 };
@@ -9984,7 +10030,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v132';
+const APP_VER = 'jlr-shell-v133';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -11617,7 +11663,7 @@ const g1json = (() => {
     // HSN (Table 12, B2B and B2C split)
     const hb = [], hc = [];
     Object.entries(sm.hsn).forEach(([k, h]) => { const [tab, code, rate, uqc] = k.split('|');
-      const e = { hsn_sc: code, desc: '', uqc: uqc || 'NA', qty: r2(h.q), rt: +rate, txval: r2(h.t), iamt: r2(h.ig), camt: r2(h.cg), samt: r2(h.sg), csamt: r2(h.cs) };
+      const e = { hsn_sc: code, desc: h.desc || '', uqc: uqc || 'NA', qty: r2(h.q), rt: +rate, txval: r2(h.t), iamt: r2(h.ig), camt: r2(h.cg), samt: r2(h.sg), csamt: r2(h.cs) };
       (tab === 'B2B' ? hb : hc).push(e); });
     if (hb.length || hc.length) out.hsn = { ...(hb.length ? { hsn_b2b: hb.map((e, i) => ({ ...e, num: i + 1 })) } : {}), ...(hc.length ? { hsn_b2c: hc.map((e, i) => ({ ...e, num: i + 1 })) } : {}) };
     // Documents issued (Table 13)
