@@ -7031,7 +7031,9 @@ VIEWS.gst = async v => {
     const srName = (REV.senior() || {}).full_name || 'the senior', dt = d => d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '';
     const tickRow = (key, label) => { const t = (row.reco || {})[key]; return `<label class="check small"><input type="checkbox" data-tick="${key}" ${t ? 'checked' : ''}> ${label}${t ? ` <span class="muted">· ${esc(profName(t.by) || '')} ${dt(t.at)}</span>` : ''}</label>`; };
     const whoFiles = k => { const tk = taskOf(k); return tk && tk.status !== 'Filed' ? `<label class="small">Who files<select data-readyby="${tk.id}">${READY_BY.map(([v, l]) => `<option value="${v}" ${(tk.ready_by || 'us') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''; };
-    const salesChip = chip('sales', 'Sales register', S, S ? `${S.rows.length} docs · tax ${gst$(gTax(sm.out))}` : '', `<button class="btn sm" data-up="sales">${S ? 'Replace' : 'Upload'}</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button><button class="link small" data-tpl="sales">Template</button>`);
+    const g1D = g1Drafts[c.id + '|' + period], g1n = (g1D && g1D.dirty ? g1D.sales : ((row.g1 || {}).sales || [])).filter(x => Object.keys(x).length).length;   // v143
+    const salesChip = !S && g1n ? `<div class="grc ok"><span class="grc-i" aria-hidden="true">✓</span><div class="grc-b"><b>Sales register</b><small>${g1n} rows in the GSTR-1 entry${g1D && g1D.dirty ? ' — <b class="late">not saved yet: press Save</b>' : ''}</small></div><div class="grc-a"><button class="btn sm" data-up="sales">Replace</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button></div></div>`
+      : chip('sales', 'Sales register', S, S ? `${S.rows.length} docs · tax ${gst$(gTax(sm.out))}` : '', `<button class="btn sm" data-up="sales">${S ? 'Replace' : 'Upload'}</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button><button class="link small" data-tpl="sales">Template</button>`);
     const g1fChip = chip('gstr1', 'GSTR-1 filed figures', G1f, G1f ? (G1f.source === 'working' ? 'copied from our working' : /^(api|portal)$/.test(G1f.source) ? 'from portal' : 'typed in') + ` · tax ${gst$(gTax(G1f))}` : '', `<button class="btn sm" data-portal-api="g1">Fetch</button>${S || row.g1 ? '<button class="btn sm" data-g1copy>Same as working</button>' : ''}<button class="link small" data-ent="gstr1">Type in</button>`);
     const g3fChip = chip('gstr3b', 'GSTR-3B filed figures', G3, G3 ? `cash ${gst$(gTax(G3.cash))} · ITC ${gst$(gTax(G3.itc_net))}` : '', `<button class="btn sm" data-portal-api>Fetch</button><button class="link small" data-ent="gstr3b">Type in</button>`);
     let content = '', checkLbl = '';
@@ -7997,12 +7999,14 @@ VIEWS.gst = async v => {
     const B = SALESIN.branches(sheets);
     if (B && B.list.length > 1) {   // v141: one register for several branches / GSTINs — read only this company's branch
       const key = 'jlr-sales-branch-' + c.id; let saved = []; try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch { saved = []; }
-      const st = String(c.gstin || '').slice(0, 2), guess = b => { if (saved.length) return saved.includes(b); const U = b.toUpperCase();
-        const code = Object.keys(CITY_STATE).find(k => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(U)); return !!(code && CITY_STATE[code] === st); };
+      const st = String(c.gstin || '').slice(0, 2), stOf = b => { const U = b.toUpperCase(), code = Object.keys(CITY_STATE).find(k => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(U)); return code ? CITY_STATE[code] : ''; };
+      const guess = b => { const bs = stOf(b); if (bs && bs !== st) return false; if (saved.length) return saved.includes(b); return bs === st; };   // v143: a branch in another state is never pre-ticked
       const keep = await new Promise(res => { const m = modal('Which branch is this company?', `<p class="small" style="margin-top:0"><b>${esc(f.name)}</b> has sales of <b>${B.list.length}</b> branches. Tick the branch(es) of <b>${esc(c.name)}</b>${c.gstin ? ` · ${esc(c.gstin)}` : ''} — only those lines are read.</p>
         ${B.list.map((x, i) => `<label class="chk"><input type="checkbox" data-bb="${i}" ${guess(x.b) ? 'checked' : ''}> <b>${esc(x.b)}</b> <span class="muted small">${x.n} line(s)</span></label>`).join('')}
         <p class="muted small">Remembered for this company. The same file can be read for the other company from its own GST review (or Client mail → Import for a company).</p>`,
-        { saveText: 'Read these branches', onSave: el => { const k = B.list.filter((x, i) => $(`[data-bb="${i}"]`, el).checked).map(x => x.b); if (!k.length) throw new Error('Tick at least one branch'); res(k); } });
+        { saveText: 'Read these branches', onSave: el => { const k = B.list.filter((x, i) => $(`[data-bb="${i}"]`, el).checked).map(x => x.b); if (!k.length) throw new Error('Tick at least one branch');
+          const other = k.filter(b => stOf(b) && stOf(b) !== st); if (other.length && !confirm(`${other.join(', ')} looks like a branch in another state (GSTIN ${st}…). Its sales belong to the other company's GSTR-1.\n\nRead it for ${c.name} anyway?`)) throw new Error('Untick the other state’s branch');
+          res(k); } });
         $$('[data-x]', m.el).forEach(b => b.addEventListener('click', () => res(null))); });
       if (!keep) return false;
       try { localStorage.setItem(key, JSON.stringify(keep)); } catch { /* ignore */ }
@@ -8128,7 +8132,7 @@ VIEWS.gst = async v => {
   }
   const EINV_TIP = { amt: 'Taxable or tax differs — correct the sales register / GSTR-1 entry, or the e-invoice (credit / debit note)', gst: 'Customer GSTIN differs — check which is right; GSTR-1 shows the e-invoice GSTIN',
     noBook: 'E-invoice issued but not in the sales register — add it, or check with the client (cancel only within 24 h of IRN)', noEinv: 'No e-invoice found — generate the IRN, or check the number / month', cnl: 'IRN cancelled but still in the sales register — remove it or issue a new e-invoice', ok: '' };
-  const einvBooks = ev => { const B = EINV.books(row, c); return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.filter(b => b.ty === 'Invoice' && ['B2B', 'SEZ'].includes(b.tb)), only: true } : B; };
+  const einvBooks = ev => { const D0 = g1Drafts[c.id + '|' + period], src = D0 && D0.dirty ? { ...row, g1: { ...(row.g1 || {}), sales: D0.sales } } : row, B = { ...EINV.books(src, c), draft: !!(D0 && D0.dirty) };   /* v143: unsaved GSTR-1 entry counts too */ return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.filter(b => b.ty === 'Invoice' && ['B2B', 'SEZ'].includes(b.tb)), only: true } : B; };
   function einvPanel(ev) {
     const B = einvBooks(ev);
     if (!B.rows.length) return '<p class="muted small" style="margin:8px 0 0">Upload the sales register (or save the GSTR-1 entry) to compare it with the e-invoices document by document.</p>';
@@ -8138,7 +8142,7 @@ VIEWS.gst = async v => {
     const sh = t => t === 'Invoice' ? 'Inv' : t === 'Credit Note' ? 'CN' : 'DN', dd = s => s ? fmtDate(s).slice(0, 6) : '';
     const cell = (b, e, k) => { const bv = b ? b[k] : null, evv = e ? e[k] : null, diff = bv != null && evv != null && Math.abs(bv - evv) > 1;
       return `<td class="num">${bv != null ? gst$(bv) : '—'}</td><td class="num ${diff ? 'late' : ''}">${evv != null ? gst$(evv) : '—'}</td>`; };
-    return `<div class="einv-cmp" style="margin-top:12px">
+    return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}
       <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.length} ${B.only ? 'B2B / SEZ invoices — from the portal list, so credit notes and exports are not checked' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
       <div class="rc-f" role="tablist">${K.map(k => `<button role="tab" aria-selected="${grEinvF === k}" class="rc-fb ${grEinvF === k ? 'on' : ''}" data-einvf="${k}">${EINV.ST[k]} · ${R.cnt[k]}</button>`).join('')}
         <span class="spacer"></span><button class="btn sm" data-einvxl>Download Excel</button></div>
@@ -10248,7 +10252,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v142';
+const APP_VER = 'jlr-shell-v143';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
