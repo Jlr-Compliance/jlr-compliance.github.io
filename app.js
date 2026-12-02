@@ -9471,7 +9471,6 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     const r2 = GR.r2, n = v => { const x = GR.amt(v); return isFinite(x) ? x : 0; };
     let L = Object.entries(s.hsn).map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return { tb, hsn: h, desc: x.desc || '', rt: +r || 0, uqc: u || 'NA', q: u === 'NA' ? '' : x.q, t: x.t, ig: x.ig, cg: x.cg, sg: x.sg, cs: x.cs }; });
     if (!L.length) L = [{ tb: 'B2B', rt: 18, uqc: 'NA' }];
-    const intra = tb => true, own = String(c.gstin || '').slice(0, 2);
     const RT = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
     const sel = (f, opts, v, w) => `<select data-mf="${f}" style="width:${w}px;min-width:${w}px;padding-right:22px">${opts.map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
     const inp = (f, v, w, num) => `<input data-mf="${f}" value="${esc(v ?? '')}" style="width:${w}px" ${num ? 'inputmode="decimal" class="r"' : ''} autocomplete="off">`;
@@ -9490,7 +9489,8 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         dirty(); draw(); toast('HSN summary entered manually — press Save to keep it');
       } });
     const tb = $('[data-mrows]', m.el || document), tot = $('[data-mtot]', m.el || document);
-    const total = () => { const f = k => r2(L.reduce((a, e) => a + n(e[k]), 0)); tot.innerHTML = `Taxable <b>${gst$(f('t'))}</b> · IGST ${gst$(f('ig'))} · CGST ${gst$(f('cg'))} · SGST ${gst$(f('sg'))} · sales rows taxable ${gst$(Object.values(s.hsn).reduce((a, x) => a + x.t, 0))}`; };
+    const salesTx = r2(G1.calcSales(D.sales, own, c.gstin, { hsnB2B: [1], hsnB2C: [1] }).filter(o => o.x && o.x.ok).reduce((a, { x }) => a + x.amt * (x.sign || 1), 0));   // v155: all OK sales rows (HSN not needed here)
+    const total = () => { const f = k => r2(L.reduce((a, e) => a + n(e[k]), 0)); tot.innerHTML = `Taxable <b>${gst$(f('t'))}</b> · IGST ${gst$(f('ig'))} · CGST ${gst$(f('cg'))} · SGST ${gst$(f('sg'))} · sales rows taxable ${gst$(salesTx)}`; };
     const drawM = () => { tb.innerHTML = L.map(rowH).join(''); total(); };
     tb.addEventListener('input', e => { const f = e.target.dataset.mf, tr = e.target.closest('[data-mi]'); if (!f || !tr) return; L[+tr.dataset.mi][f] = e.target.value; total(); });
     tb.addEventListener('change', e => { const f = e.target.dataset.mf, tr = e.target.closest('[data-mi]'); if (!f || !tr) return; L[+tr.dataset.mi][f] = e.target.value; if (f === 'hsn' && /^99/.test(e.target.value)) { L[+tr.dataset.mi].uqc = 'NA'; L[+tr.dataset.mi].q = ''; drawM(); } total(); });
@@ -9505,8 +9505,10 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     const s = sm(), E = Object.entries(s.hsn).sort(), blank = E.filter(([k]) => !k.split('|')[1]);
     const r2 = GR.r2, n = v => +v || 0, pickFile = async a => ((await pickFiles(a)) || [])[0];
     const ev = ((getRow().reco || {}).einv || {}), sumTab = (H, tb) => r2(Object.entries(H).filter(([k]) => k.startsWith(tb + '|')).reduce((a, [, x]) => a + x.t, 0));
-    const base = (D.hsnB2B || D.hsnB2C) ? G1.summary({ ...D, hsnB2B: null, hsnB2C: null }, c).hsn : {};
-    const part = tb => { const L = D['hsn' + tb]; if (!L) return ''; const fe = r2(L.reduce((a, e) => a + n(e.t), 0)), fr = sumTab(base, tb), how = (D.hsnSrc || {})[tb] || 'file';
+    // v155: sales-row taxable per B2B / B2C group, worked out with the HSN summary in place (without it the rows fail the HSN check and add up to ₹0)
+    const grpOf = (r, x) => ['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && r.gstin) ? 'B2B' : 'B2C';
+    const rowsTx = tb => r2(G1.calcSales(D.sales, own, c.gstin, D).filter(o => o.x && o.x.ok && grpOf(o.row, o.x) === tb).reduce((a, { x }) => a + x.amt * (x.sign || 1), 0));
+    const part = tb => { const L = D['hsn' + tb]; if (!L) return ''; const fe = r2(L.reduce((a, e) => a + n(e.t), 0)), fr = rowsTx(tb), how = (D.hsnSrc || {})[tb] || 'file';
       return `✓ <b>${tb} HSN is from the ${esc(how)}</b> — ${L.length} row(s), taxable ${gst$(fe)}.${Math.abs(fe - fr) > 1 ? ` <b class="late">${tb} sales rows here add up to ${gst$(fr)} — difference ${gst$(fe - fr)}.</b>` : ' Matches the sales rows.'}`; };
     const src = (D.hsnB2B || D.hsnB2C)
       ? `<div class="note small">${[part('B2B'), part('B2C')].filter(Boolean).join('<br>')}<br><button class="link" data-hsnrows>Use sales rows instead</button></div>`
@@ -10369,7 +10371,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v154';
+const APP_VER = 'jlr-shell-v155';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
