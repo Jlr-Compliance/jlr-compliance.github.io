@@ -8608,7 +8608,8 @@ const G1 = (() => {
     return { sc, st: sname(sc) || 'CHECK', inter, ig, cg, sg: cg, cs: n(row.cess), amt };
   }
   // ---------------- Sales ----------------
-  function calcSales(rows, own, ownGstin) {
+  function calcSales(rows, own, ownGstin, ov) {   // ov (v153): { B2B, B2C } = HSN summary given separately (manual / e-invoice / Tally) → row HSN not needed
+    const hOv = ov && typeof ov === 'object' && !Array.isArray(ov) ? { B2B: !!(ov.hsnB2B && ov.hsnB2B.length), B2C: !!(ov.hsnB2C && ov.hsnB2C.length) } : {};
     const out = rows.map(row => ({ row, x: filled(row, SALES) ? tax(row, own) : null }));
     const invVal = {};
     out.forEach(o => { if (!o.x) return; const v = o.x.amt + (o.row.rc === 'Yes' ? 0 : o.x.ig + o.x.cg + o.x.sg) + o.x.cs; o.x.val = r2(v); const k = up(o.row.no); invVal[k] = r2((invVal[k] || 0) + v); });
@@ -8621,7 +8622,7 @@ const G1 = (() => {
       x.check = has(r.cur) && has(r.fam) && !has(r.fx) ? 'Exchange rate missing — press Get RBI exchange rates' : !sumOnly && !has(r.d) ? 'Date missing' : !sumOnly && !has(no) ? 'Invoice no missing' : no.length > 16 ? 'Invoice no over 16 characters' : / /.test(no.trim()) ? 'Remove spaces from invoice no'
         : !has(r.tx) ? 'Taxable value missing'
         : has(r.gstin) && up(r.gstin).length !== 15 ? 'Customer GSTIN must be 15 characters' : has(r.gstin) && up(r.gstin) === up(ownGstin) ? 'Customer GSTIN = client\'s own GSTIN'
-        : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
+        : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && !hOv[['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C'] && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
         : has(r.eco) && up(r.eco).length !== 15 ? 'E-commerce GSTIN must be 15 characters'
         : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) ? 'Original invoice no needed for a note' : 'OK';   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
       x.ok = x.check === 'OK'; x.sign = t === 'Credit Note' ? -1 : 1;
@@ -8653,7 +8654,7 @@ const G1 = (() => {
   const add = (a, x, s = 1, amt = x.amt) => { a.n++; a.t = r2(a.t + s * amt); a.ig = r2(a.ig + s * x.ig); a.cg = r2(a.cg + s * x.cg); a.sg = r2(a.sg + s * x.sg); a.cs = r2(a.cs + s * x.cs); return a; };
   function summary(g1, client) {
     const own = String(client.gstin || '').slice(0, 2);
-    const S = calcSales(g1.sales || [], own, client.gstin), A = calcAmend(g1.amend || [], own), V = calcAdv(g1.adv || [], own);
+    const S = calcSales(g1.sales || [], own, client.gstin, g1), A = calcAmend(g1.amend || [], own), V = calcAdv(g1.adv || [], own);
     const ok = S.filter(o => o.x && o.x.ok), errors = [...S, ...A, ...V].filter(o => o.x && !o.x.ok).length;
     const tables = {}, rateW = {}, b2cs = {}, t8 = {}, hsn = {};
     const T = k => tables[k] = tables[k] || Z();
@@ -9265,7 +9266,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
   const D = g1Drafts[key]; G1U.init(D);
   const COLS = { sales: G1.SALES, amend: G1.AMEND, adv: G1.ADV };
   const own = String(c.gstin || '').slice(0, 2);
-  const calc = () => ({ sales: G1.calcSales(D.sales, own, c.gstin), amend: G1.calcAmend(D.amend, own), adv: G1.calcAdv(D.adv, own) });
+  const calc = () => ({ sales: G1.calcSales(D.sales, own, c.gstin, D), amend: G1.calcAmend(D.amend, own), adv: G1.calcAdv(D.adv, own) });
   const fmt = x => x == null ? '' : Number(x).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const sm = () => G1.summary(D, c);
   if (mode === 'data' && COLS[g1Tab] == null && g1Tab !== 'docs') g1Tab = 'sales';
@@ -9668,7 +9669,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if ('g1save' in d) {
       const clean = list => list.filter(r => Object.keys(r).length);
       const g1 = { sales: clean(D.sales), amend: clean(D.amend), adv: clean(D.adv), docs: D.docs.filter(x => x.from || x.to || x.total || x.cancelled), ...(D.hsnB2B && D.hsnB2B.length ? { hsnB2B: D.hsnB2B } : {}), ...(D.hsnB2C && D.hsnB2C.length ? { hsnB2C: D.hsnB2C } : {}), ...(D.hsnB2B || D.hsnB2C ? { hsnSrc: D.hsnSrc || {} } : {}), at: new Date().toISOString(), by: me.id };
-      const reg = G1.toRegister(G1.calcSales(g1.sales, own, c.gstin));
+      const reg = G1.toRegister(G1.calcSales(g1.sales, own, c.gstin, g1));
       const cur = getRow().sales;
       const patch = { g1 };
       if (!cur || cur.source === 'g1' || confirm('Also use these entries as the sales register for the draft GSTR-3B? (This replaces the uploaded sales register.)'))
@@ -9715,7 +9716,7 @@ async function fillGstWorkings(XP, templateBytes, data) {
     let lines = [];
     if (m.g1 && (m.g1.sales || []).length) {
       const own = String(data.client.gstin || '').slice(0, 2);
-      lines = G1.calcSales(m.g1.sales, own, data.client.gstin).filter(o => o.x && o.x.ok).map(({ row: s, x }) => {
+      lines = G1.calcSales(m.g1.sales, own, data.client.gstin, m.g1).filter(o => o.x && o.x.ok).map(({ row: s, x }) => {
         const exp = s.exp || '', wp = /With GST/.test(exp) && !/Without/.test(exp);
         const st = /^SEZ/.test(exp) ? (wp ? 'SEZWP' : 'SEZWOP') : /^Export/.test(exp) ? (wp ? 'EXPWP' : 'EXPWOP')
           : ['B2CL'].includes(x.table) ? 'B2CL' : (has(s.gstin) ? 'B2B' : 'B2C');
@@ -10061,7 +10062,7 @@ async function fillGstWorkings(XP, templateBytes, data) {
       for (const m of TM) {
         const T = (m.reco.tally || {}), L = T.sales || []; if (!L.length) continue;
         const mName = GW_MONTHS[mIdx(m.period)], ev = (m.reco || {}).einv, eMap = new Map(((ev && ev.rows) || []).map(x => [x.k, x]));
-        const G = new Map(); if (m.g1 && (m.g1.sales || []).length) G1.calcSales(m.g1.sales, own, data.client.gstin).filter(o => o.x && o.x.ok).forEach(({ row: s0, x }) => { const k = EINV.key(x.type, s0.no); G.set(k, r2((G.get(k) || 0) + x.sign * x.amt)); });
+        const G = new Map(); if (m.g1 && (m.g1.sales || []).length) G1.calcSales(m.g1.sales, own, data.client.gstin, m.g1).filter(o => o.x && o.x.ok).forEach(({ row: s0, x }) => { const k = EINV.key(x.type, s0.no); G.set(k, r2((G.get(k) || 0) + x.sign * x.amt)); });
         const first = r, seen = new Set();
         const rows = L.map(x => { const cn = x.ty === 'Credit Note', sg = cn ? -1 : 1, k = EINV.key(x.ty, x.no); seen.add(k);
           const gv = G.has(k) ? G.get(k) : null, e = !x.gstin ? 'NA' : !ev || (ev.only === 'B2B' && cn) ? '' : (eMap.get(k) && !eMap.get(k).cnl ? 'Yes' : 'No');
@@ -10368,7 +10369,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v152';
+const APP_VER = 'jlr-shell-v153';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -12021,7 +12022,7 @@ const g1json = (() => {
   const det = (x, s = 1) => { const o = { txval: r2(s * x.amt), rt: x.rt }; if (x.inter) o.iamt = r2(s * x.ig); else { o.camt = r2(s * x.cg); o.samt = r2(s * x.sg); } o.csamt = r2(s * x.cs); return o; };
   const DOCNUM = Object.fromEntries(G1L.docs.map((d, i) => [d, i + 1]));
   function build(D, c, period) {
-    const own = String(c.gstin || '').slice(0, 2), S = G1.calcSales(D.sales || [], own, c.gstin), V = G1.calcAdv(D.adv || [], own), sm = G1.summary(D, c);
+    const own = String(c.gstin || '').slice(0, 2), S = G1.calcSales(D.sales || [], own, c.gstin, D), V = G1.calcAdv(D.adv || [], own), sm = G1.summary(D, c);
     const errors = [...S, ...V].filter(o => o.x && !o.x.ok).map(o => `${o.row.no || o.row.rv || '(no number)'}: ${o.x.check}`);
     const ok = S.filter(o => o.x && o.x.ok).map(o => ({ ...o, x: { ...o.x, rt: has(o.row.nil) ? 0 : num(o.row.rate) } }));
     const notes = [], out = { gstin: up(c.gstin), fp: period.slice(5, 7) + period.slice(0, 4), version: 'GST3.2.3', hash: 'hash' };
