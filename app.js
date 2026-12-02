@@ -8064,7 +8064,8 @@ VIEWS.gst = async v => {
     toast(`${C.length} lines loaded into GSTR-1 entry — check, then Save`); return true;
   }
   // v149: the client's own invoices read by the bill reader → added to the GSTR-1 entry (unsaved), like an upload
-  function billsToSales(lines) {
+  async function billsToSales(lines) {
+    for (const l of lines) if (l.cur && +l.fam && l.d) { const x = await FBIL.rate(l.cur, l.d).catch(() => null); if (x) { l.fx = x.rate; l.fxd = x.date; l.tx = GR.r2(+l.fam * x.rate); } else delete l.tx; }   // v150: no rate → taxable left blank (not the foreign amount)
     const key = c.id + '|' + period, g = row.g1 || {};
     const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
@@ -8550,6 +8551,25 @@ const G1L = {"states": [["35", "ANDAMAN AND NICOBAR"], ["37", "ANDHRA PRADESH"],
 /* =====================================================================
    GSTR-1 SIMPLE ENTRY ENGINE  (same rules as JLR-GSTR1-Simple-Entry.xlsx)
    ===================================================================== */
+// v150: RBI reference rates (computed by FBIL since 10 Jul 2018) — read through the free Frankfurter API (provider "fbil"), cached per currency + date
+const FX_CUR = ['USD', 'EUR', 'GBP', 'JPY', 'AED', 'SGD', 'AUD', 'CAD', 'CHF', 'CNY', 'HKD', 'SAR', 'NZD', 'SEK', 'RUB', 'IDR'];
+const FBIL = (() => {
+  const cache = new Map();
+  const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+  // → { rate, date } = INR for 1 unit of `cur`, published on `date` or the last working day before it
+  async function rate(cur, date) {
+    cur = String(cur || '').trim().toUpperCase(); if (!cur || cur === 'INR' || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return null;
+    const k = cur + '|' + date; if (cache.has(k)) return cache.get(k);
+    const p = (async () => {
+      const r = await fetch(`https://api.frankfurter.dev/v2/rates?providers=fbil&base=${cur.toLowerCase()}&quotes=inr&from=${addDays(date, -10)}&to=${date}`);
+      if (!r.ok) throw new Error(`Rate service answered ${r.status}`);
+      const L = (await r.json() || []).filter(x => x && x.quote === 'INR' && x.date <= date && +x.rate > 0).sort((a, b) => a.date < b.date ? -1 : 1);
+      const x = L[L.length - 1]; return x ? { rate: +x.rate, date: x.date } : null;
+    })();
+    cache.set(k, p); p.catch(() => cache.delete(k)); return p;
+  }
+  return { rate };
+})();
 const G1 = (() => {
   const RATES = [0, 0.25, 3, 5, 12, 18, 28, 40];
   const DOCTYPES = ['Invoice', 'Credit Note', 'Debit Note'];
@@ -8567,7 +8587,9 @@ const G1 = (() => {
     ['gstin', 'Customer GSTIN', 'gstin', 150], ['state', 'State (unregistered, other state)', 'state', 150], ['hsn', 'HSN / SAC', 'text', 80],
     ['qty', 'Qty', 'num', 64], ['uqc', 'Unit', 'uqc', 72], ['tx', 'Taxable value', 'num', 104], ['rate', 'GST %', RATES, 64], ['cess', 'Cess', 'num', 72],
     ['nil', 'Nil / Exempt / Non-GST', NIL, 110], ['exp', 'Export / SEZ', EXPSEZ, 150], ['rc', 'Reverse charge', ['Yes'], 70], ['eco', 'E-com operator GSTIN', 'gstin', 150],
-    ['ono', 'Original invoice no (notes)', 'text', 120], ['odt', 'Original date', 'date', 118]];
+    ['ono', 'Original invoice no (notes)', 'text', 120], ['odt', 'Original date', 'date', 118],
+    ['cur', 'Currency (export)', FX_CUR, 80], ['fam', 'Amount in currency', 'num', 110], ['fx', 'Exchange rate ₹ (RBI / FBIL)', 'num', 110]];   // v150: taxable = amount × rate
+  const SALES_T = SALES.slice(0, 18);   // the Excel template has only these input columns (then formulas)
   const AMEND = [['ty', 'Document type', DOCTYPES, 108], ['ono', 'Original no', 'text', 110], ['odt', 'Original date', 'date', 118], ['omon', 'Original month (e.g. Aug-2026)', 'text', 110],
     ['no', 'Revised no', 'text', 110], ['d', 'Revised date', 'date', 118], ['name', 'Customer name', 'text', 170], ['gstin', 'Customer GSTIN', 'gstin', 150],
     ['state', 'State (unregistered)', 'state', 140], ['hsn', 'HSN / SAC', 'text', 80], ['tx', 'Taxable value (corrected)', 'num', 110], ['rate', 'GST %', RATES, 64],
@@ -8596,7 +8618,7 @@ const G1 = (() => {
       x.table = t !== 'Invoice' ? (has(r.gstin) ? 'CDNR' : 'CDNUR') : has(r.nil) ? 'NIL' : /^SEZ/.test(r.exp || '') ? 'SEZ' : /^Export/.test(r.exp || '') ? 'EXP'
         : has(r.gstin) ? 'B2B' : (x.inter && has(r.no) && invVal[up(r.no)] > 100000 ? 'B2CL' : 'B2CS');
       const no = String(r.no ?? ''), sumOnly = x.table === 'B2CS' || x.table === 'NIL';   // v91: B2C (others) / nil-exempt are reported as totals — invoice no & date optional (series go in table 13)
-      x.check = !sumOnly && !has(r.d) ? 'Date missing' : !sumOnly && !has(no) ? 'Invoice no missing' : no.length > 16 ? 'Invoice no over 16 characters' : / /.test(no.trim()) ? 'Remove spaces from invoice no'
+      x.check = has(r.cur) && has(r.fam) && !has(r.fx) ? 'Exchange rate missing — press Get RBI exchange rates' : !sumOnly && !has(r.d) ? 'Date missing' : !sumOnly && !has(no) ? 'Invoice no missing' : no.length > 16 ? 'Invoice no over 16 characters' : / /.test(no.trim()) ? 'Remove spaces from invoice no'
         : !has(r.tx) ? 'Taxable value missing'
         : has(r.gstin) && up(r.gstin).length !== 15 ? 'Customer GSTIN must be 15 characters' : has(r.gstin) && up(r.gstin) === up(ownGstin) ? 'Customer GSTIN = client\'s own GSTIN'
         : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
@@ -8687,7 +8709,7 @@ const G1 = (() => {
     const S = get('Sales'); if (!S) return { error: 'This is not the JLR GSTR-1 entry template (no "Sales" sheet).' };
     const take = (rows, cols, dates) => (rows || []).slice(4).map(r => { const o = {}; cols.forEach(([k], j) => { let v = r[j]; if (v === '' || v == null) return; if (dates.includes(k)) v = xdate(v); o[k] = typeof v === 'string' ? v.trim() : v; }); return o; })
       .filter(o => cols.some(([k]) => has(o[k])) && !(Object.keys(o).length === 1 && o.name && /sample rows/i.test(o.name)));
-    const sales = take(S, SALES, ['d', 'odt']).filter(o => has(o.tx) || has(o.no));
+    const sales = take(S, SALES_T, ['d', 'odt']).filter(o => has(o.tx) || has(o.no));
     const amend = take(get('Amendments'), AMEND, ['odt', 'd']).filter(o => has(o.tx));
     const adv = take(get('Advances'), ADV, ['d']).filter(o => has(o.amt));
     const D = get('Documents'), docs = [];
@@ -8912,6 +8934,9 @@ const SALESIN = (() => {
       if (treat === 'overseas') o.exp = ig ? 'Export - With GST' : 'Export - Without GST';
       if (treat === 'business_sez') o.exp = ig ? 'SEZ - With GST' : 'SEZ - Without GST';
       if (isCN) { const oi = String(get(r, 'Associated Invoice Number') || get(r, 'Reference#') || '').trim(); if (oi) o.ono = oi; }
+      { const cur = String(get(r, 'Currency Code') || '').trim().toUpperCase();   // v150: Zoho amounts are in the invoice currency — taxable (₹) = amount × exchange rate
+        if (cur && cur !== 'INR') { const fx = n(get(r, 'Exchange Rate')), tv = col('Taxable Value') >= 0 ? n(get(r, 'Taxable Value')) : 0;
+          o.cur = cur; o.fam = tx; if (fx > 0) o.fx = fx; o.tx = tv ? r2(tv) : fx > 0 ? r2(tx * fx) : tx; } }
       out.push(o);
     });
     Object.values(skipped).forEach(s => s.amt = r2(s.amt));
@@ -9295,7 +9320,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         ${AUTO[tab].map(() => '<th></th>').join('')}<th><select data-flt="_chk" aria-label="Filter by check" style="font-size:12px;padding:2px"><option value="">All</option><option value="err" ${((g1Flt[tab] || {})._chk) === 'err' ? 'selected' : ''}>Errors</option><option value="ok" ${((g1Flt[tab] || {})._chk) === 'ok' ? 'selected' : ''}>OK</option></select></th><th></th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr data-row="${i}"><td class="muted small">${i + 1}</td>${cols.map(col => `<td>${cellHtml(col, r[col[0]], i)}</td>`).join('')}${autoCells(tab, C[i] && C[i].x)}
         <td><button class="link small danger-t" data-g1del="${i}" title="Remove row" aria-label="Remove row">×</button></td></tr>`).join('')}</tbody></table></div>
-      <div class="toolbar" style="margin-top:8px"><button class="btn sm" data-g1add>+ 20 rows</button><span class="muted small">Blank rows are ignored.</span></div>`;
+      <div class="toolbar" style="margin-top:8px"><button class="btn sm" data-g1add>+ 20 rows</button>${tab === 'sales' ? '<button class="btn sm" data-g1fx title="For rows with a currency and a date: fills the RBI reference rate (FBIL) of the invoice date — or the last working day before it — and works out the taxable value from the amount in currency">Get RBI exchange rates</button>' : ''}<span class="muted small">Blank rows are ignored.${tab === 'sales' ? ' Exports in foreign currency: fill Currency + Amount in currency — the taxable value is amount × rate. A taxable value already in ₹ is kept when there is no amount in currency.' : ''}</span></div>`;
     applyFlt(tab);
   }
   const fDisp = v => v == null || v === '' ? '(Blanks)' : /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v).split('-').reverse().join('-') : String(v);
@@ -9367,6 +9392,8 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if (kind === 'uqc' && x) x = String(x).toUpperCase().slice(0, 3);
     while (D[tab].length <= i) D[tab].push({});
     if (x === '' || x == null) delete D[tab][i][k]; else D[tab][i][k] = x;
+    if (tab === 'sales' && (k === 'fam' || k === 'fx')) { const r = D[tab][i];   // v150: foreign amount × exchange rate = taxable value (₹)
+      if (+r.fam && +r.fx) { r.tx = GR.r2(+r.fam * +r.fx); const el = body.querySelector(`[data-r="${i}"][data-k="tx"]`); if (el) el.value = r.tx; } }
   };
   body.addEventListener('input', e => { const el = e.target; if (el.dataset && el.dataset.flt) { (g1Flt[g1Tab] = g1Flt[g1Tab] || {})[el.dataset.flt] = el.value; applyFlt(g1Tab); return; } if (!el.dataset.k) return; setVal(g1Tab, +el.dataset.r, el.dataset.k, el.value); dirty(); refreshAuto(g1Tab); });
   body.addEventListener('change', e => { const el = e.target; if (el.dataset && el.dataset.flt) { (g1Flt[g1Tab] = g1Flt[g1Tab] || {})[el.dataset.flt] = el.value; applyFlt(g1Tab); return; } if (!el.dataset.k) return; setVal(g1Tab, +el.dataset.r, el.dataset.k, el.value); if (el.classList.contains('up')) el.value = el.value.toUpperCase(); dirty(); refreshAuto(g1Tab); });
@@ -9514,6 +9541,24 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if ('g1fclr' in d) { g1Flt[g1Tab] = {}; draw(); return; }   // v83
     if (d.fcol) { openFlt(b, g1Tab, d.fcol); return; }   // v84
     if (d.g1add) { for (let i = 0; i < 20; i++) D[g1Tab].push({}); drawGrid(g1Tab); }
+    if ('g1fx' in d) {   // v150: RBI (FBIL) rates for foreign-currency rows
+      const R = D.sales.map((r, i) => ({ r, i })).filter(({ r }) => r.cur && String(r.cur).toUpperCase() !== 'INR');
+      if (!R.length) { toast('No rows with a currency — choose the currency (USD, EUR…) in "Currency (export)" first', true); return; }
+      const redo = R.some(({ r }) => +r.fx) && confirm('Some rows already have an exchange rate.\n\nOK = replace every rate with the RBI rate\nCancel = fill only the empty ones');
+      const btn = e.target.closest('button'); btn.disabled = true; btn.textContent = 'Getting rates…';
+      let n = 0; const miss = [], used = new Set();
+      try {
+        for (const { r } of R) {
+          if (+r.fx && !redo) continue;
+          if (!r.d) { miss.push(`${r.no || 'row'}: no date`); continue; }
+          const x = await FBIL.rate(r.cur, r.d).catch(err => { miss.push(`${r.no}: ${friendly(err)}`); return null; });
+          if (!x) { if (!miss.some(m => m.startsWith(r.no + ':'))) miss.push(`${r.no || 'row'}: no RBI / FBIL rate for ${r.cur}`); continue; }
+          r.fx = x.rate; r.fxd = x.date; if (+r.fam) r.tx = GR.r2(+r.fam * x.rate); n++; used.add(`${r.cur} ${x.rate} (${x.date.split('-').reverse().join('-')})`);
+        }
+      } finally { btn.disabled = false; btn.textContent = 'Get RBI exchange rates'; }
+      if (n) { dirty(); drawGrid('sales'); status(); }
+      toast(`${n} row(s) filled with the RBI reference rate${miss.length ? ` · ${miss.length} not filled — ${miss.slice(0, 3).join('; ')}${miss.length > 3 ? '…' : ''}` : ''}`, !!miss.length && !n);
+    }
     if (d.g1del != null) { D[g1Tab].splice(+d.g1del, 1); dirty(); drawGrid(g1Tab); }
     if ('g1dl' in d) { const a = document.createElement('a'); a.href = 'gstr1-entry-template.xlsx'; a.download = `GSTR1-entry-${slug(c.name)}-${row.period.slice(0, 7)}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); }
     if ('g1up' in d) {
@@ -10275,7 +10320,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v149';
+const APP_VER = 'jlr-shell-v150';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -12652,7 +12697,7 @@ const BILL = (() => {
     if (row.own) {   // v149: the client's own invoice → goes to GSTR-1 entry (sales)
       add('info', 'Client is the seller — this goes to the sales register (GSTR-1 entry)');
       if (row.g && !gstinCheck(row.g)) add('err', 'Customer GSTIN check digit is wrong — re-check it');
-      if (row.fx) add('warn', `Amounts are in ${row.fx} — type the taxable value in rupees (at the rate used for the shipping bill / invoice)`);
+      if (row.fx) add('info', `Amounts are in ${row.fx} — the RBI rate of the invoice date is applied in GSTR-1 entry (taxable ₹ = amount × rate)`);
       if (!row.g && !row.exp) add('warn', 'No customer GSTIN — B2C, unless you mark it as export in GSTR-1 entry');
     } else if (!row.g) add('err', 'Supplier GSTIN missing'); else if (!gstinCheck(row.g)) add('err', 'GSTIN check digit is wrong — re-check the GSTIN');
     else if (row.g === own) add('err', 'This is the client’s own GSTIN — enter the supplier’s');
@@ -12809,9 +12854,9 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales
       let nS = 0;
       if (own.length) {
         const STD = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
-        nS = toSales(own.map(b => { const r = b.row, t = Math.abs(+r.t || 0), g = Math.abs(+r.ig || 0) + Math.abs(+r.cg || 0) + Math.abs(+r.sg || 0), pc = t ? g / t * 100 : 0;
+        nS = await toSales(own.map(b => { const r = b.row, t = Math.abs(+r.t || 0), g = Math.abs(+r.ig || 0) + Math.abs(+r.cg || 0) + Math.abs(+r.sg || 0), pc = t ? g / t * 100 : 0;
           return { d: r.d, no: r.i, ty: r.cn ? 'Credit Note' : 'Invoice', name: r.n || '', gstin: r.g || '', hsn: r.hsn || '', tx: t, rate: STD.reduce((a, x) => Math.abs(x - pc) < Math.abs(a - pc) ? x : a, 0),
-            cess: Math.abs(+r.cs || 0) || undefined, exp: r.exp || undefined, rc: r.rc ? 'Yes' : undefined, src: 'bill', bill: b.f.name }; })) || 0;
+            cess: Math.abs(+r.cs || 0) || undefined, exp: r.exp || undefined, rc: r.rc ? 'Yes' : undefined, src: 'bill', bill: b.f.name, ...(r.fx ? { cur: r.fx, fam: t } : {}) }; })) || 0;
       }
       if (!okRows.length) { if (onAdded && nS) onAdded(); return true; }
       const P = getRow().purchases || { rows: [] };
