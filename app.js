@@ -9313,15 +9313,15 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         : tab === 'amend' ? 'Corrections to invoices / notes reported in an EARLIER month. Enter the full corrected values (not the difference).'
         : 'Amount = advance EXCLUDING GST. 11A = received, invoice not yet issued · 11B = adjusted against an invoice this month.'}
       <b>Tip:</b> copy rows from Excel and paste into the first cell — they fill across.</p>
-      <div class="toolbar g1-fbar" style="margin:0 0 6px"><span class="small" data-g1fc></span><button class="link small" data-g1fclr hidden>Clear filters</button></div>
-      <div class="table-wrap g1-wrap"><table class="g1-grid"><thead><tr><th>#</th>${cols.map(([, l, , w]) => `<th style="min-width:${w}px">${esc(l)}</th>`).join('')}
+      <div class="toolbar g1-fbar" style="margin:0 0 6px"><span class="small" data-g1fc></span><button class="link small" data-g1fclr hidden>Clear filters</button><span class="small" data-g1selinfo></span></div>
+      <div class="table-wrap g1-wrap"><table class="g1-grid"><thead><tr><th><label title="Tick all rows shown (after filters)" style="white-space:nowrap"><input type="checkbox" data-g1selall> #</label></th>${cols.map(([, l, , w]) => `<th style="min-width:${w}px">${esc(l)}</th>`).join('')}
         ${AUTO[tab].map(([, l]) => `<th class="g1-auto">${esc(l)}</th>`).join('')}<th class="g1-auto">Check</th><th></th></tr>
         <tr class="g1-flt"><th></th>${cols.map(([k, l]) => { const on = Array.isArray((g1Flt[tab] || {})[k]); return `<th><button type="button" class="g1-fbtn${on ? ' on' : ''}" data-fcol="${k}" aria-haspopup="true" aria-label="Filter ${esc(l)}" title="Filter ${esc(l)}" style="width:100%;min-width:0;font-size:12px;padding:2px 6px;border:1px solid ${on ? 'var(--primary,#1f5fd6)' : '#cbd5e1'};border-radius:6px;background:${on ? '#e8efff' : '#fff'};text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${on ? `▾ ${(g1Flt[tab][k]).length} selected` : '▾ All'}</button></th>`; }).join('')}
         ${AUTO[tab].map(() => '<th></th>').join('')}<th><select data-flt="_chk" aria-label="Filter by check" style="font-size:12px;padding:2px"><option value="">All</option><option value="err" ${((g1Flt[tab] || {})._chk) === 'err' ? 'selected' : ''}>Errors</option><option value="ok" ${((g1Flt[tab] || {})._chk) === 'ok' ? 'selected' : ''}>OK</option></select></th><th></th></tr></thead>
-      <tbody>${rows.map((r, i) => `<tr data-row="${i}"><td class="muted small">${i + 1}</td>${cols.map(col => `<td>${cellHtml(col, r[col[0]], i)}</td>`).join('')}${autoCells(tab, C[i] && C[i].x)}
+      <tbody>${rows.map((r, i) => `<tr data-row="${i}"><td class="muted small"><label style="white-space:nowrap"><input type="checkbox" data-g1sel="${i}" aria-label="Tick row ${i + 1}"> ${i + 1}</label></td>${cols.map(col => `<td>${cellHtml(col, r[col[0]], i)}</td>`).join('')}${autoCells(tab, C[i] && C[i].x)}
         <td><button class="link small danger-t" data-g1del="${i}" title="Remove row" aria-label="Remove row">×</button></td></tr>`).join('')}</tbody></table></div>
       <div class="toolbar" style="margin-top:8px"><button class="btn sm" data-g1add>+ 20 rows</button>${tab === 'sales' ? '<button class="btn sm" data-g1fx title="For rows with a currency and a date: fills the RBI reference rate (FBIL) of the invoice date — or the last working day before it — and works out the taxable value from the amount in currency">Get RBI exchange rates</button>' : ''}<span class="muted small">Blank rows are ignored.${tab === 'sales' ? ' Exports in foreign currency: fill Currency + Amount in currency — the taxable value is amount × rate. A taxable value already in ₹ is kept when there is no amount in currency.' : ''}</span></div>`;
-    applyFlt(tab);
+    applyFlt(tab); selInfo(tab);
   }
   const fDisp = v => v == null || v === '' ? '(Blanks)' : /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v).split('-').reverse().join('-') : String(v);
   // v84: Excel-style dropdown filter for one column — tick the values to show
@@ -9373,6 +9373,10 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if (clr) clr.hidden = !keys.length;
   }
   let t;
+  const SEL = { sales: new Set(), amend: new Set(), adv: new Set() };   // v151: rows ticked in the # column — a change in one ticked row is copied to all ticked rows
+  const selInfo = tab => { const x = $('[data-g1selinfo]', body); if (!x) return; const n = SEL[tab].size;
+    x.innerHTML = n ? `<b>${n} row${n > 1 ? 's' : ''} ticked</b> — change a cell in any ticked row and it is copied to all ${n} <button class="link small" data-g1selclr>Clear ticks</button>` : '';
+    $$('tbody tr[data-row]', body).forEach(tr => { const on = SEL[tab].has(+tr.dataset.row); tr.style.background = on ? '#dbeafe' : ''; const cb = $('[data-g1sel]', tr); if (cb) cb.checked = on; }); };
   const refreshAuto = tab => {
     clearTimeout(t); t = setTimeout(() => {
       const C = calc()[tab];
@@ -9396,7 +9400,14 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       if (+r.fam && +r.fx) { r.tx = GR.r2(+r.fam * +r.fx); const el = body.querySelector(`[data-r="${i}"][data-k="tx"]`); if (el) el.value = r.tx; } }
   };
   body.addEventListener('input', e => { const el = e.target; if (el.dataset && el.dataset.flt) { (g1Flt[g1Tab] = g1Flt[g1Tab] || {})[el.dataset.flt] = el.value; applyFlt(g1Tab); return; } if (!el.dataset.k) return; setVal(g1Tab, +el.dataset.r, el.dataset.k, el.value); dirty(); refreshAuto(g1Tab); });
-  body.addEventListener('change', e => { const el = e.target; if (el.dataset && el.dataset.flt) { (g1Flt[g1Tab] = g1Flt[g1Tab] || {})[el.dataset.flt] = el.value; applyFlt(g1Tab); return; } if (!el.dataset.k) return; setVal(g1Tab, +el.dataset.r, el.dataset.k, el.value); if (el.classList.contains('up')) el.value = el.value.toUpperCase(); dirty(); refreshAuto(g1Tab); });
+  body.addEventListener('change', e => { const el = e.target; if (el.dataset && el.dataset.flt) { (g1Flt[g1Tab] = g1Flt[g1Tab] || {})[el.dataset.flt] = el.value; applyFlt(g1Tab); return; }
+    if (el.dataset.g1sel != null) { const i = +el.dataset.g1sel; if (el.checked) SEL[g1Tab].add(i); else SEL[g1Tab].delete(i); selInfo(g1Tab); return; }   // v151
+    if ('g1selall' in el.dataset) { SEL[g1Tab].clear(); if (el.checked) $$('tbody tr[data-row]', body).forEach(tr => { const i = +tr.dataset.row; if (!tr.hidden && Object.keys(D[g1Tab][i] || {}).length) SEL[g1Tab].add(i); }); selInfo(g1Tab); return; }
+    if (!el.dataset.k) return; setVal(g1Tab, +el.dataset.r, el.dataset.k, el.value);
+    { const r0 = +el.dataset.r, k = el.dataset.k, S = SEL[g1Tab];   // v151: copy the new value to every ticked row
+      if (S.has(r0) && S.size > 1) { const v0 = (D[g1Tab][r0] || {})[k];
+        S.forEach(i => { if (i === r0) return; setVal(g1Tab, i, k, v0 ?? ''); const x = body.querySelector(`[data-r="${i}"][data-k="${k}"]`); if (x) x.value = v0 ?? ''; });
+        toast(`Copied to ${S.size - 1} other ticked row${S.size > 2 ? 's' : ''}`); } } if (el.classList.contains('up')) el.value = el.value.toUpperCase(); dirty(); refreshAuto(g1Tab); });
   body.addEventListener('paste', e => {
     const el = e.target; if (!el.dataset || !el.dataset.k || !COLS[g1Tab]) return;
     const text = (e.clipboardData || window.clipboardData).getData('text');
@@ -9537,7 +9548,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
   o.addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
     if (d.g1t) { g1Tab = d.g1t; $$('[data-g1t]', o).forEach(x => x.classList.toggle('on', x === b)); draw(); }
-    if ('g1undo' in d) { if (G1U.undo(D)) { draw(); toast('Undone'); } return; }   // v70
+    if ('g1undo' in d) { if (G1U.undo(D)) { Object.values(SEL).forEach(x => x.clear()); draw(); toast('Undone'); } return; }   // v70
     if ('g1fclr' in d) { g1Flt[g1Tab] = {}; draw(); return; }   // v83
     if (d.fcol) { openFlt(b, g1Tab, d.fcol); return; }   // v84
     if (d.g1add) { for (let i = 0; i < 20; i++) D[g1Tab].push({}); drawGrid(g1Tab); }
@@ -9559,7 +9570,8 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       if (n) { dirty(); drawGrid('sales'); status(); }
       toast(`${n} row(s) filled with the RBI reference rate${miss.length ? ` · ${miss.length} not filled — ${miss.slice(0, 3).join('; ')}${miss.length > 3 ? '…' : ''}` : ''}`, !!miss.length && !n);
     }
-    if (d.g1del != null) { D[g1Tab].splice(+d.g1del, 1); dirty(); drawGrid(g1Tab); }
+    if (d.g1del != null) { D[g1Tab].splice(+d.g1del, 1); SEL[g1Tab].clear(); dirty(); drawGrid(g1Tab); }
+    if ('g1selclr' in d) { SEL[g1Tab].clear(); selInfo(g1Tab); const a = $('[data-g1selall]', body); if (a) a.checked = false; }
     if ('g1dl' in d) { const a = document.createElement('a'); a.href = 'gstr1-entry-template.xlsx'; a.download = `GSTR1-entry-${slug(c.name)}-${row.period.slice(0, 7)}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); }
     if ('g1up' in d) {
       const f = await new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = '.xlsx,.xls'; i.onchange = () => res(i.files[0]); i.click(); });
@@ -10320,7 +10332,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v150';
+const APP_VER = 'jlr-shell-v151';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
