@@ -8053,7 +8053,7 @@ VIEWS.gst = async v => {
       ...RS.hits.map(h => `${h.n} line(s) by client rule: ${RULES.describe(h.r)} — ${gst$(h.amt)}`)].filter(Boolean);
     const diff = Math.abs(tax - res.fileTax);
     if (!confirm(`${f.name} — ${res.source}\n\n${C.length} lines: ${Object.entries(tab).map(([k, v]) => `${k} ${v}`).join(' · ')}\nTaxable value: ${gst$(taxable)}${nilAmt ? `\nNil / exempt / non-GST: ${gst$(nilAmt)}` : ''}\nGST worked out: ${gst$(tax)} · GST in file: ${gst$(res.fileTax)}${diff > 1 ? '  ⚠ check' : '  ✓'}`
-      + `${left.length ? `\n\nLeft out:\n• ${left.join('\n• ')}` : ''}${bad ? `\n\n${bad} row(s) need a correction — shown in red in GSTR-1 entry.` : ''}\n\nLoad into GSTR-1 entry? Check the rows there, then Save to update the draft GSTR-3B.`)) return false;
+      + `${left.length ? `\n\nLeft out:\n• ${left.join('\n• ')}` : ''}${res.skipped.split ? `\n\n${res.skipped.split.n} invoice(s) had items at two GST rates — each split into two rows (one per rate).` : ''}${bad ? `\n\n${bad} row(s) need a correction — shown in red in GSTR-1 entry.` : ''}\n\nLoad into GSTR-1 entry? Check the rows there, then Save to update the draft GSTR-3B.`)) return false;
     const key = c.id + '|' + period, g = row.g1 || {};
     const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
@@ -8624,7 +8624,7 @@ const G1 = (() => {
         : has(r.gstin) && up(r.gstin).length !== 15 ? 'Customer GSTIN must be 15 characters' : has(r.gstin) && up(r.gstin) === up(ownGstin) ? 'Customer GSTIN = client\'s own GSTIN'
         : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && !hOv[['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C'] && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
         : has(r.eco) && up(r.eco).length !== 15 ? 'E-commerce GSTIN must be 15 characters'
-        : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) ? 'Original invoice no needed for a note' : 'OK';   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
+        : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) && !(x.table === 'CDNUR' && !/^(Export|SEZ)/.test(r.exp || '') && !(x.inter && x.amt > 100000)) ? 'Original invoice no needed for a note' : 'OK';   // v157: B2C (small) notes are netted into Table 7 — no original no needed   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
       x.ok = x.check === 'OK'; x.sign = t === 'Credit Note' ? -1 : 1;
     });
     return out;
@@ -8950,15 +8950,33 @@ const SALESIN = (() => {
     if (!(p.rows || []).length) return { lines: [], error: p.error || 'No invoice rows found', skipped: {} };
     const skipped = { month: { n: 0, amt: 0 } }; let fileTax = 0;
     const lines = [];
-    GR.mergeDocs(p.rows).forEach(x => {
+    // v156: an invoice with items at two GST rates (e.g. 0% and 5%) is kept as one row per rate — merging it gave an average rate (3%)
+    const taxOf = x => Math.abs((x.ig || 0) + (x.cg || 0) + (x.sg || 0));
+    const exactT = (t, tax) => RATES.find(r => Math.abs(tax - t * r / 100) <= Math.max(0.03, t * 0.00005));   // tax = taxable × rate, to the paisa (rounding allowed)
+    const exactX = x => exactT(Math.abs(x.t || 0), taxOf(x));
+    const merged = []; { const m = new Map();
+      p.rows.forEach(r => { const lr = exactX(r), k = GR.normInv(r.i) ? [r.g, GR.normInv(r.i), r.cn ? 'C' : 'I', lr ?? '?'].join('|') : null;
+        if (!k) { merged.push({ ...r }); return; }
+        const x = m.get(k); if (!x) { const c = { ...r }; m.set(k, c); merged.push(c); return; }
+        for (const f of ['t', 'ig', 'cg', 'sg', 'cs']) x[f] = r2((x[f] || 0) + (r[f] || 0)); }); }
+    const seen = [...new Set(merged.filter(x => Math.abs(x.t || 0) && exactX(x) != null).map(exactX))].sort((a, b) => a - b);
+    let nSplit = 0;
+    merged.forEach(x => {
       if (opts.month && x.d && x.d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += Math.abs(x.t || 0); return; }
-      const t = Math.abs(x.t || 0), tx = Math.abs((x.ig || 0) + (x.cg || 0) + (x.sg || 0));
+      const t = Math.abs(x.t || 0), tx = taxOf(x);
       fileTax += x.cn ? -tx : tx;   // v128: credit notes reduce the tax in the file
       const o = { d: x.d || '', no: x.i, ty: x.cn ? 'Credit Note' : 'Invoice', name: x.n || '', tx: r2(t) };
       if (x.g) o.gstin = x.g;
-      if (t && tx) o.rate = nearRate(tx / t * 100);
+      const pr = t ? tx / t * 100 : 0;
+      if (t && tx && exactT(t, tx) == null) {   // average of two rates → split into the two rates used in this file that it lies between
+        const lo = [...seen].reverse().find(r => r < pr), hi = seen.find(r => r > pr);
+        if (lo != null && hi != null) { const tHi = r2((tx - lo * t / 100) / ((hi - lo) / 100)), tLo = r2(t - tHi);
+          if (tHi > 0 && tLo > 0) { nSplit++; lines.push({ ...o, tx: tLo, rate: lo, split: true }, { ...o, tx: tHi, rate: hi, split: true }); return; } }
+      }
+      if (t && tx) o.rate = nearRate(pr); else if (t && !tx && seen.includes(0)) o.rate = 0;
       lines.push(o);
     });
+    if (nSplit) skipped.split = { n: nSplit };
     skipped.month.amt = r2(skipped.month.amt);
     return { lines, skipped, fileTax: r2(fileTax), source: 'sales register' };
   }
@@ -9188,14 +9206,47 @@ const SALESIN = (() => {
     if (isPortal(sheets)) { const p = fromPortal(sheets, opts); if (p.lines.length || p.skipped.month.n) return p; }
     return wr;
   }
+  // ---- v157: register with one column per GST rate ("0 AMT", "5 AMT", "5 GST", "12 AMT", "12 GST"…) — one line per rate; a minus amount = credit note (sales return) ----
+  const RC_AMT = /^\s*(\d+(?:\.\d+)?|[oO])\s*%?\s*(?:amt|amount|taxable(?:\s*(?:value|amt|amount))?|value|sales|net|basic)\.?\s*$/i;
+  const RC_GST = /^\s*(\d+(?:\.\d+)?|[oO])\s*%?\s*(?:gst|tax|igst|gst\s*amt|gst\s*amount|tax\s*amt|tax\s*amount)\.?\s*$/i;
+  function rateSheet(sheets) {
+    for (const sh of sheets) { const R = sh.rows || []; for (let r = 0; r < Math.min(R.length, 40); r++) {
+      const A = (R[r] || []).map(v => String(v ?? '').trim()).filter(v => RC_AMT.test(v)); if (A.length >= 2) return { sh, r }; } }
+    return null;
+  }
+  function fromRateCols(rs, opts = {}) {
+    const R = rs.sh.rows, H = (R[rs.r] || []).map(v => String(v ?? '').trim()), h = H.map(v => v.toLowerCase());
+    const A = [], G = {}; const rt = x => /^o$/i.test(x) ? 0 : +x;   // "O AMT" = 0% (letter O typed for zero)
+    H.forEach((v, j) => { let m = v.match(RC_AMT); if (m) { A.push({ rate: rt(m[1]), j }); return; } m = v.match(RC_GST); if (m) G[rt(m[1])] = j; });
+    const fi = re => h.findIndex(x => re.test(x));
+    const C = { no: fi(/(inv|bill|voucher|vch|doc)\w*\.?\s*(no|num|number|#)|^(bill|invoice|voucher)$|^no\.?$/), d: fi(/date/), n: fi(/party|customer|buyer|name/), g: fi(/gstin|gst\s*no/) };
+    const lines = [], skipped = { month: { n: 0, amt: 0 } }; let fileTax = 0, nCN = 0;
+    for (let r = rs.r + 1; r < R.length; r++) {
+      const row = R[r] || [], get = k => C[k] >= 0 ? row[C[k]] : '';
+      if (row.slice(0, 4).some(v => /^\s*(grand\s*)?total\b/i.test(String(v ?? '')))) continue;
+      const amts = A.map(a => ({ ...a, v: n(row[a.j]) })).filter(a => a.v); if (!amts.length) continue;
+      const d = xdate(get('d')), no = String(get('no') ?? '').trim();
+      if (opts.month && d && d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += amts.reduce((s, a) => s + Math.abs(a.v), 0); continue; }
+      const g = String(get('g') ?? '').trim().toUpperCase(), name = String(get('n') ?? '').trim();
+      let cn = false;
+      amts.forEach(a => { const neg = a.v < 0; cn = cn || neg; const gst = G[a.rate] != null ? n(row[G[a.rate]]) : 0; fileTax += gst;
+        const o = { d: d || '', no, ty: neg ? 'Credit Note' : 'Invoice', name, tx: r2(Math.abs(a.v)), rate: nearRate(a.rate) };
+        if (/^\d{2}[A-Z0-9]{13}$/.test(g)) o.gstin = g;
+        lines.push(o); });
+      if (cn) nCN++;
+    }
+    skipped.month.amt = r2(skipped.month.amt);
+    return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: `Sales register — one column per GST rate (${A.map(a => a.rate + '%').join(', ')})${nCN ? ` · ${nCN} with minus amounts read as credit notes` : ''}` };
+  }
   function read(sheets, opts) {
+    { const rs = rateSheet(sheets); if (rs && !sheets.some(s => isZoho(s.rows || []))) { const x = fromRateCols(rs, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v157
     const z = sheets.find(s => isZoho(s.rows || []));
     if (z) return fromZoho(z.rows, opts);
     const wb = fromWorkbook(sheets, opts); if (wb) return wb;
     const ls = lineSheet(sheets); if (ls) { const lr = fromLines(ls, opts); if (lr.lines.length || lr.skipped.month.n) return lr; }   // v141
     return fromRegister((sheets[0] || {}).rows || [], opts);
   }
-  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, read };
+  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, read };
 })();
 
 /* =====================================================================
@@ -10371,7 +10422,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v155';
+const APP_VER = 'jlr-shell-v157';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
