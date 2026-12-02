@@ -8133,7 +8133,7 @@ VIEWS.gst = async v => {
   const EINV_TIP = { amt: 'Taxable or tax differs — correct the sales register / GSTR-1 entry, or the e-invoice (credit / debit note)', gst: 'Customer GSTIN differs — check which is right; GSTR-1 shows the e-invoice GSTIN',
     tbl: 'E-invoice issued, but the sales row is in B2C / nil-rated — mark it Export (with / without payment) or SEZ, or add the customer GSTIN, in step 2 · Workings, then Save',
     noBook: 'E-invoice issued but not in the sales register — add it, or check with the client (cancel only within 24 h of IRN)', noEinv: 'No e-invoice found — generate the IRN, or check the number / month', cnl: 'IRN cancelled but still in the sales register — remove it or issue a new e-invoice', ok: '' };
-  const einvBooks = ev => { const D0 = g1Drafts[c.id + '|' + period], src = D0 && D0.dirty ? { ...row, g1: { ...(row.g1 || {}), sales: D0.sales } } : row, B = { ...EINV.books(src, c), draft: !!(D0 && D0.dirty) };   /* v143: unsaved GSTR-1 entry counts too */ return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.filter(b => b.ty === 'Invoice' && (!b.need || ['B2B', 'SEZ'].includes(b.tb))), only: true } : B; };
+  const einvBooks = ev => { const D0 = g1Drafts[c.id + '|' + period], src = D0 && D0.dirty ? { ...row, g1: { ...(row.g1 || {}), sales: D0.sales } } : row, B = { ...EINV.books(src, c), draft: !!(D0 && D0.dirty) };   /* v143: unsaved GSTR-1 entry counts too */ return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.map(b => b.ty === 'Invoice' && ['B2B', 'SEZ'].includes(b.tb) ? b : { ...b, opt: true }), only: true } : B; };   /* v147: portal list — exports / notes still matched when the portal has them, never flagged "No e-invoice" */
   function einvPanel(ev) {
     const B = einvBooks(ev);
     if (!B.rows.length) return '<p class="muted small" style="margin:8px 0 0">Upload the sales register (or save the GSTR-1 entry) to compare it with the e-invoices document by document.</p>';
@@ -8144,7 +8144,7 @@ VIEWS.gst = async v => {
     const cell = (b, e, k) => { const bv = b ? b[k] : null, evv = e ? e[k] : null, diff = bv != null && evv != null && Math.abs(bv - evv) > 1;
       return `<td class="num">${bv != null ? gst$(bv) : '—'}</td><td class="num ${diff ? 'late' : ''}">${evv != null ? gst$(evv) : '—'}</td>`; };
     return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}
-      <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.filter(b => b.need !== false).length} ${B.only ? 'B2B / SEZ invoices — from the portal list, so credit notes and exports are not checked' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
+      <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.filter(b => b.need !== false && !b.opt).length} ${B.only ? 'B2B / SEZ invoices — from the portal list; exports and notes are matched when the portal list has them' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
       <div class="rc-f" role="tablist">${K.map(k => `<button role="tab" aria-selected="${grEinvF === k}" class="rc-fb ${grEinvF === k ? 'on' : ''}" data-einvf="${k}">${EINV.ST[k]} · ${R.cnt[k]}</button>`).join('')}
         <span class="spacer"></span><button class="btn sm" data-einvxl>Download Excel</button></div>
       ${EINV_TIP[grEinvF] ? `<p class="muted small" style="margin:0 0 6px">${EINV_TIP[grEinvF]}</p>` : ''}
@@ -8790,7 +8790,7 @@ const EINV = (() => {
       const st = e.g && b.g && e.g !== b.g ? 'gst' : Math.abs(e.tx - b.tx) > 1 || Math.abs(e.tax - b.tax) > 1 ? 'amt' : 'ok';
       list.push({ st, e, b });
     });
-    B.forEach(b => { if (!seen.has(b.k) && b.need !== false) list.push({ st: 'noEinv', b }); });
+    B.forEach(b => { if (!seen.has(b.k) && b.need !== false && !b.opt) list.push({ st: 'noEinv', b }); });
     const cnt = Object.fromEntries(Object.keys(ST).map(k => [k, list.filter(x => x.st === k).length]));
     return { list, cnt, cancelled: E.filter(e => e.cnl).length };
   }
@@ -10262,7 +10262,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v146';
+const APP_VER = 'jlr-shell-v147';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
