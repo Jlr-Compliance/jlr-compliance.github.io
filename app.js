@@ -8637,6 +8637,7 @@ const G1 = (() => {
       L.forEach(e => { const k = [tb, e.hsn, +e.rt || 0, /^99/.test(e.hsn) ? 'NA' : (e.uqc || 'NA')].join('|'), h = hsn[k] = hsn[k] || { ...Z(), q: 0, desc: e.desc || '', src: 'file' };
         h.n++; ['t', 'ig', 'cg', 'sg', 'cs', 'q'].forEach(f => { h[f] = r2(h[f] + n(e[f])); }); });
     });
+    Object.entries(hsn).forEach(([k, h]) => { if (k.split('|')[3] === 'NA') h.q = 0; });   // v145: UQC NA → no quantity (screen, Excel, JSON qty 0)
     A.filter(o => o.x && o.x.ok).forEach(({ x }) => add(T(x.table), x));
     V.filter(o => o.x && o.x.ok).forEach(({ row: r, x }) => add(T(/11B/.test(r.ty) ? 'AT_ADJ' : 'AT'), x));
     const payable = Z(); ok.forEach(({ row: r, x }) => { if (x.table === 'NIL') return; add(payable, r.rc === 'Yes' ? { ...x, ig: 0, cg: 0, sg: 0, cs: 0 } : x, x.sign); });
@@ -9406,7 +9407,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         ${[['Inter-state to registered', 'Inter', 'Reg'], ['Intra-state to registered', 'Intra', 'Reg'], ['Inter-state to unregistered', 'Inter', 'Unreg'], ['Intra-state to unregistered', 'Intra', 'Unreg']]
           .map(([l, io, rg]) => `<tr><td>${l}</td>${['Nil rated', 'Exempted', 'Non-GST'].map(k => `<td class="r">${t8(io, rg, k)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
       <h4>5. HSN summary (Table 12)</h4><div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
-        ${Object.entries(s.hsn).sort().map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return `<tr><td>${tb}</td><td>${esc(h)}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">—</td></tr>'}</tbody></table></div>
+        ${Object.entries(s.hsn).sort().map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return `<tr><td>${tb}</td><td>${esc(h)}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${u === 'NA' ? '' : fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">—</td></tr>'}</tbody></table></div>
       <h4>6. Documents issued (Table 13)</h4><div class="table-wrap"><table class="gr-t"><thead><tr><th>Nature of document</th><th>From</th><th>To</th><th class="r">Total</th><th class="r">Cancelled</th><th class="r">Net</th></tr></thead><tbody>
         ${s.docs.filter(d => d.total).flatMap(d => (d.series && d.series.length ? d.series : [d]).map(x => ({ ...x, nat: d.nat }))).map(d => `<tr><td>${esc(d.nat)}</td><td>${esc(d.from)}</td><td>${esc(d.to)}</td><td class="r">${d.total}</td><td class="r">${d.cancelled || 0}</td><td class="r">${d.net}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">—</td></tr>'}</tbody></table></div>`;
   }
@@ -9426,7 +9427,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
         ${E.map(([k, x]) => { const [tb, h, r, u] = k.split('|');
           const hc = h ? esc(h) + (x.desc ? `<div class="muted small">${esc(x.desc)}</div>` : '') : `<span style="white-space:nowrap"><input data-hsnh placeholder="HSN / SAC" inputmode="numeric" maxlength="8" style="width:96px"> ${uq(u === 'NA' ? '' : u)} <input data-hsnq placeholder="Qty" inputmode="decimal" style="width:70px"> <button class="btn sm" data-hsnset="${esc(k)}">Apply</button></span>`;
-          return `<tr${h ? '' : ' class="warn-row"'}><td>${tb}</td><td>${hc}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
+          return `<tr${h ? '' : ' class="warn-row"'}><td>${tb}</td><td>${hc}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${u === 'NA' ? '' : fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
     const useE = (L, how) => { D.hsnB2B = L.map(e => ({ ...e })); D.hsnSrc = { ...(D.hsnSrc || {}), B2B: how }; dirty(); draw(); toast(`B2B HSN: ${L.length} row(s) from ${how} — Save to keep it`); };
     $$('[data-hsneinv]', body).forEach(b => b.addEventListener('click', () => useE(ev.hsn, 'e-invoice Excel (GST portal)')));
     $$('[data-hsnrows]', body).forEach(b => b.addEventListener('click', () => { D.hsnB2B = null; D.hsnB2C = null; D.hsnSrc = {}; dirty(); draw(); toast('HSN worked out from the sales rows again — Save to keep it'); }));
@@ -9534,7 +9535,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       const sum = [['GSTR-1 table', 'Rows', 'Taxable / value', 'IGST', 'CGST', 'SGST', 'Cess']];
       Object.entries(s.tables).forEach(([k, x]) => sum.push([G1_LABEL[k] || k, x.n, x.t, x.ig, x.cg, x.sg, x.cs]));
       sum.push(['Tax payable this month', '', s.payable.t, s.payable.ig, s.payable.cg, s.payable.sg, s.payable.cs], [], ['HSN', 'B2B/B2C', 'Rate', 'UQC', 'Qty', 'Taxable', 'IGST', 'CGST', 'SGST', 'Cess']);
-      Object.entries(s.hsn).forEach(([k, x]) => { const [tb, h, r, u] = k.split('|'); sum.push([h, tb, +r, u, x.q, x.t, x.ig, x.cg, x.sg, x.cs]); });
+      Object.entries(s.hsn).forEach(([k, x]) => { const [tb, h, r, u] = k.split('|'); sum.push([h, tb, +r, u, u === 'NA' ? '' : x.q, x.t, x.ig, x.cg, x.sg, x.cs]); });
       sum.push([], ['Documents', 'From', 'To', 'Total', 'Cancelled', 'Net']); s.docs.filter(x => x.total).forEach(x => (x.series && x.series.length ? x.series : [x]).forEach(z => sum.push([x.nat, z.from, z.to, z.total, z.cancelled, z.net])));
       X.utils.book_append_sheet(wbk, X.utils.aoa_to_sheet(sum), 'Summary');
       X.writeFile(wbk, `GSTR1-${slug(c.name)}-${row.period.slice(0, 7)}.xlsx`);
@@ -9641,7 +9642,7 @@ async function fillGstWorkings(XP, templateBytes, data) {
     };
     for (const l of lines) {
       sno++;
-      const vals = { A: mName, B: sno, C: l.no, E: l.gstin || undefined, F: l.name, G: l.hsn || undefined, H: l.qty ?? undefined, I: l.uqc || undefined, J: l.pos || undefined,
+      const vals = { A: mName, B: sno, C: l.no, E: l.gstin || undefined, F: l.name, G: l.hsn || undefined, H: l.uqc === 'NA' ? undefined : l.qty ?? undefined, I: l.uqc || undefined, J: l.pos || undefined,
         K: l.tx, L: l.rate ?? undefined, M: l.ig, N: l.cg, O: l.sg, Q: l.te, S: l.tms || undefined, T: l.rc, U: l.reg, V: l.sales, W: l.doc, X: l.st, Y: einvOf(l) };
       for (const [c, v] of Object.entries(vals)) if (v !== undefined && v !== '') g.cell(`${c}${r}`).value(v);
       const dt = toDate(l.d); if (dt) { const dc = g.cell(`D${r}`); dc.value(dt); dc._styleId = dateStyle; }
@@ -9974,7 +9975,7 @@ async function fillGstWorkings(XP, templateBytes, data) {
         const mName = GW_MONTHS[mIdx(m.period)], S = m.g1 ? G1.summary(m.g1, data.client).hsn : {}, used = new Set(), first = q;
         const rows = [];
         ['B2B', 'B2C'].forEach(tb => (T[tb] || []).forEach(e => { const k = [tb, e.hsn, +e.rt || 0, /^99/.test(e.hsn) ? 'NA' : (e.uqc || 'NA')].join('|'), g = S[k]; used.add(k);
-          rows.push([mName, tb, e.hsn || '(no HSN)', +e.rt || 0, e.uqc, e.q, e.t, e.ig, e.cg, e.sg, e.cs, g ? g.q : 0, g ? g.t : 0, g ? r2(g.ig + g.cg + g.sg + g.cs) : 0]); }));
+          rows.push([mName, tb, e.hsn || '(no HSN)', +e.rt || 0, e.uqc, e.uqc === 'NA' ? '' : e.q, e.t, e.ig, e.cg, e.sg, e.cs, g ? g.q : 0, g ? g.t : 0, g ? r2(g.ig + g.cg + g.sg + g.cs) : 0]); }));
         Object.entries(S).filter(([k]) => !used.has(k)).forEach(([k, g]) => { const [tb, h, rt, u] = k.split('|'); rows.push([mName, tb, h || '(no HSN)', +rt, u, 0, 0, 0, 0, 0, 0, g.q, g.t, r2(g.ig + g.cg + g.sg + g.cs)]); });
         if (!rows.length) continue;
         hs.cell(q, 1).value(rows); rows.forEach((x, i) => { hs.cell(`O${q + i}`).formula(`M${q + i}-G${q + i}`); hs.cell(`P${q + i}`).formula(`L${q + i}-F${q + i}`); }); q += rows.length;
@@ -10258,7 +10259,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v144';
+const APP_VER = 'jlr-shell-v145';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
