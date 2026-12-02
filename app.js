@@ -9473,10 +9473,10 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if (!L.length) L = [{ tb: 'B2B', rt: 18, uqc: 'NA' }];
     const intra = tb => true, own = String(c.gstin || '').slice(0, 2);
     const RT = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
-    const sel = (f, opts, v, w) => `<select data-mf="${f}" style="width:${w}px">${opts.map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+    const sel = (f, opts, v, w) => `<select data-mf="${f}" style="width:${w}px;min-width:${w}px;padding-right:22px">${opts.map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
     const inp = (f, v, w, num) => `<input data-mf="${f}" value="${esc(v ?? '')}" style="width:${w}px" ${num ? 'inputmode="decimal" class="r"' : ''} autocomplete="off">`;
-    const rowH = (e, i) => `<tr data-mi="${i}"><td>${sel('tb', ['B2B', 'B2C'], e.tb, 64)}</td><td>${inp('hsn', e.hsn, 84)}</td><td>${inp('desc', e.desc, 130)}</td><td>${sel('rt', RT, e.rt, 64)}</td>
-      <td>${sel('uqc', ['NA', ...G1L.uqc.filter(x => x !== 'NA')], e.uqc || 'NA', 74)}</td><td>${inp('q', e.q, 70, 1)}</td><td>${inp('t', e.t, 100, 1)}</td><td>${inp('ig', e.ig, 84, 1)}</td><td>${inp('cg', e.cg, 84, 1)}</td><td>${inp('sg', e.sg, 84, 1)}</td><td>${inp('cs', e.cs, 64, 1)}</td>
+    const rowH = (e, i) => `<tr data-mi="${i}"><td>${sel('tb', ['B2B', 'B2C'], e.tb, 84)}</td><td>${inp('hsn', e.hsn, 84)}</td><td>${inp('desc', e.desc, 130)}</td><td>${sel('rt', RT, e.rt, 64)}</td>
+      <td>${sel('uqc', ['NA', ...G1L.uqc.filter(x => x !== 'NA')], e.uqc || 'NA', 96)}</td><td>${inp('q', e.q, 70, 1)}</td><td>${inp('t', e.t, 100, 1)}</td><td>${inp('ig', e.ig, 84, 1)}</td><td>${inp('cg', e.cg, 84, 1)}</td><td>${inp('sg', e.sg, 84, 1)}</td><td>${inp('cs', e.cs, 64, 1)}</td>
       <td><button class="link small" data-mtax="${i}" title="Work out the tax from taxable × rate">₹ tax</button> <button class="link small danger-t" data-mdel="${i}" aria-label="Remove row">×</button></td></tr>`;
     const m = modal('Enter HSN summary (Table 12) manually', `<p class="muted small">One row per HSN / SAC + rate (+ unit), separately for B2B and B2C. Quantity is not needed for services (UQC NA). <b>₹ tax</b> works out IGST or CGST + SGST from taxable × rate — choose inter-state or intra-state below. What you save here replaces the HSN worked out from the sales rows for that table (B2B and / or B2C).</p>
       <div class="toolbar" style="margin:4px 0"><label class="small">Tax for “₹ tax” <select data-mio style="width:auto"><option value="intra">Intra-state (CGST + SGST)</option><option value="inter">Inter-state (IGST)</option></select></label><span class="spacer"></span><span class="small" data-mtot></span></div>
@@ -10369,7 +10369,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v153';
+const APP_VER = 'jlr-shell-v154';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
