@@ -8063,6 +8063,19 @@ VIEWS.gst = async v => {
     grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
     toast(`${C.length} lines loaded into GSTR-1 entry — check, then Save`); return true;
   }
+  // v149: the client's own invoices read by the bill reader → added to the GSTR-1 entry (unsaved), like an upload
+  function billsToSales(lines) {
+    const key = c.id + '|' + period, g = row.g1 || {};
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
+    G1U.init(cur);
+    const kOf = r => (r.ty || 'Invoice') + '|' + GR.normInv(r.no), have = new Set(cur.sales.filter(r => r.no).map(kOf));
+    const add = lines.filter(l => !have.has(kOf(l))), dup = lines.length - add.length;
+    if (!add.length) { toast(`All ${lines.length} invoice(s) are already in GSTR-1 entry`, true); return 0; }
+    clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
+    cur.sales = [...cur.sales.filter(r => Object.keys(r).length), ...add.map(x => ({ ...x }))]; cur.dirty = true; cur.last = G1U.snap(cur); g1Drafts[key] = cur;
+    grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
+    toast(`${add.length} invoice(s) added to GSTR-1 entry${dup ? ` · ${dup} already there` : ''} — check the rows, then Save`); return add.length;
+  }
   function enterFigures(kind) {
     const cur = row[kind] || {}, f = (pre, o = {}) => ['t', 'ig', 'cg', 'sg', 'cs'].filter(k => pre !== 'x' || k !== 't').map(k => `<label>${{ t: 'Taxable value', ig: 'IGST', cg: 'CGST', sg: 'SGST', cs: 'Cess' }[k]}<input type="number" step="0.01" name="${pre}_${k}" value="${o[k] ?? ''}"></label>`).join('');
     const body = kind === 'gstr3b'
@@ -8233,7 +8246,7 @@ VIEWS.gst = async v => {
     if (d.step && d.sv) setStep(d.step, d.sv);
     if ('rules' in d) rulesDialog(c, () => render());
     if (d.up) upload(d.up);
-    if (d.bills != null) { const fs = await pickFiles('.pdf,image/*'); if (fs.length) readBillsDialog({ c, month: grMonth, files: fs, getRow: () => row, save }).catch(err => toast(friendly(err), true)); }
+    if (d.bills != null) { const fs = await pickFiles('.pdf,image/*'); if (fs.length) readBillsDialog({ c, month: grMonth, files: fs, getRow: () => row, save, toSales: billsToSales }).catch(err => toast(friendly(err), true)); }
     if (d.ent) enterFigures(d.ent);
     if (d.tpl) template(d.tpl);
     if (d.clr) { if (!confirm('Remove this data for the month?')) return; await save({ [d.clr]: null }).catch(err => toast(friendly(err), true)); }
@@ -8261,7 +8274,7 @@ VIEWS.gst = async v => {
   // file sent from Client mail → "Import to GST review"
   if (pendingGstImport && pendingGstImport.client === grClient && pendingGstImport.month === grMonth) {
     const p = pendingGstImport; pendingGstImport = null;
-    if (p.kind === 'bills') readBillsDialog({ c, month: grMonth, files: p.files, getRow: () => row, save, onAdded: () => safe(sb.from('mail_inbox').update({ status: 'Done', handled_by: me.id, handled_at: new Date().toISOString() }).eq('id', p.mailId)).then(() => refreshMailBadge().catch(() => {})) }).catch(err => toast(friendly(err), true));
+    if (p.kind === 'bills') readBillsDialog({ c, month: grMonth, files: p.files, getRow: () => row, save, toSales: billsToSales, onAdded: () => safe(sb.from('mail_inbox').update({ status: 'Done', handled_by: me.id, handled_at: new Date().toISOString() }).eq('id', p.mailId)).then(() => refreshMailBadge().catch(() => {})) }).catch(err => toast(friendly(err), true));
     else if (await upload(p.kind, p.file)) {
       await safe(sb.from('mail_inbox').update({ status: 'Done', handled_by: me.id, handled_at: new Date().toISOString() }).eq('id', p.mailId));
       refreshMailBadge().catch(() => {});
@@ -10262,7 +10275,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v148';
+const APP_VER = 'jlr-shell-v149';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -12618,15 +12631,31 @@ const BILL = (() => {
     const nm = String(name || '').toLowerCase().replace(/\b(m\/s\.?|pvt|private|ltd\.?|limited|llp)\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
     const nameAt = nm.length >= 4 && buyerAt > 0 ? lines.slice(0, buyerAt).findIndex(l => l.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().startsWith(nm)) : -1;
     if ((ownAt >= 0 && buyerAt >= 0 && ownAt < buyerAt || !g && nameAt >= 0 && nameAt < 3) && !(qr && qr.buyer === own)) out.own = true;   // v148: client's GSTIN (or name, at the top) above "Bill to" → the client issued this bill   // v148: client's GSTIN above "Bill to" → the client issued this bill
+    if (out.own) {   // v149: details needed for the sales register
+      const blk = buyerAt >= 0 ? lines.slice(buyerAt + 1, buyerAt + 9) : [];
+      const CO2 = /\b(pvt|private|ltd|limited|llp|inc\.?|corp|gmbh|pte|llc|fz|co\.|company|solutions|services|technologies|analytics|logistics|industries|enterprises?)\b/i;
+      const bn = blk.find(l => CO2.test(l) && l.length <= 80) || blk.find(l => /[A-Za-z]{3}/.test(l) && !/^(ms|mr|mrs|dr)\.?\s/i.test(l.trim()) && l.length <= 80) || '';
+      out.n = bn.replace(/\s{2,}.*/, '').replace(/\s*address\s*:.*$/i, '').trim();
+      const sac = flat.match(/\b(?:SAC|HSN)(?:\s*\/\s*SAC)?\s*(?:code)?\s*[:\-]?\s*(\d{4,8})\b/i) || flat.match(/\b(99\d{4})\b/);
+      if (sac) out.hsn = sac[1];
+      const bt = blk.join(' '), tx0 = !(out.ig || out.cg || out.sg);
+      if (!g && (/\$|\busd\b|\beur\b|€|£|dollar|euro/i.test(flat) || !/\bindia\b/i.test(bt))) out.exp = tx0 ? 'Export - Without GST' : 'Export - With GST';
+      else if (g && /\bSEZ\b/.test(bt)) out.exp = tx0 ? 'SEZ - Without GST' : 'SEZ - With GST';
+      if (/\$|\busd\b|dollar/i.test(flat)) out.fx = 'USD'; else if (/€|\beur\b|euro/i.test(flat)) out.fx = 'EUR'; else if (/£|\bgbp\b|pound/i.test(flat)) out.fx = 'GBP';
+    }
     return { row: out, sumOk: !!(s && s.ok), buyerSeen: own ? gl.includes(own) : null, qrBuyerOk: qr && own ? qr.buyer === own : null, gstins: gl };
   }
   // review checks for one row
   function checks(row, { client = '', month = '', dupKeys = new Set() } = {}) {
     const out = [], own = String(client || '').toUpperCase(), tax = r2((+row.ig || 0) + (+row.cg || 0) + (+row.sg || 0) + (+row.cs || 0));
     const add = (lvl, msg) => out.push({ lvl, msg });
-    if (!row.g) add('err', 'Supplier GSTIN missing'); else if (!gstinCheck(row.g)) add('err', 'GSTIN check digit is wrong — re-check the GSTIN');
+    if (row.own) {   // v149: the client's own invoice → goes to GSTR-1 entry (sales)
+      add('info', 'Client is the seller — this goes to the sales register (GSTR-1 entry)');
+      if (row.g && !gstinCheck(row.g)) add('err', 'Customer GSTIN check digit is wrong — re-check it');
+      if (row.fx) add('warn', `Amounts are in ${row.fx} — type the taxable value in rupees (at the rate used for the shipping bill / invoice)`);
+      if (!row.g && !row.exp) add('warn', 'No customer GSTIN — B2C, unless you mark it as export in GSTR-1 entry');
+    } else if (!row.g) add('err', 'Supplier GSTIN missing'); else if (!gstinCheck(row.g)) add('err', 'GSTIN check digit is wrong — re-check the GSTIN');
     else if (row.g === own) add('err', 'This is the client’s own GSTIN — enter the supplier’s');
-    if (row.own) add('err', 'The client is the seller on this bill — it is the client’s own sales invoice; add it to the sales register, not purchases');
     if (!row.i) add('err', 'Invoice no. missing'); else if (String(row.i).length > 16) add('warn', 'Invoice no. is longer than 16 characters');
     if (!row.d) add('err', 'Date missing');
     else { if (month && row.d.slice(0, 7) !== month) add('warn', `Dated ${row.d.split('-').reverse().join('-')} — not in this month`); if (row.d > isoToday()) add('err', 'Date is in the future'); }
@@ -12634,9 +12663,9 @@ const BILL = (() => {
     if (+row.t && +row.v && Math.abs(+row.t + tax - +row.v) > 1.01) add('warn', `Taxable + tax = ${r2(+row.t + tax)}, total on bill ${r2(+row.v)}`);
     if ((+row.cg || +row.sg) && Math.abs((+row.cg || 0) - (+row.sg || 0)) > 0.51) add('warn', 'CGST and SGST differ');
     if (+row.ig && (+row.cg || +row.sg)) add('err', 'Both IGST and CGST/SGST');
-    if (row.g && own && gstinCheck(row.g)) { const intra = row.g.slice(0, 2) === own.slice(0, 2); if (intra && +row.ig) add('warn', 'Same state supplier but IGST charged'); if (!intra && (+row.cg || +row.sg)) add('warn', 'Other state supplier but CGST/SGST charged'); }
+    if (!row.own && row.g && own && gstinCheck(row.g)) { const intra = row.g.slice(0, 2) === own.slice(0, 2); if (intra && +row.ig) add('warn', 'Same state supplier but IGST charged'); if (!intra && (+row.cg || +row.sg)) add('warn', 'Other state supplier but CGST/SGST charged'); }
     if (+row.t && tax) { const rate = ((+row.ig || 0) + (+row.cg || 0) + (+row.sg || 0)) / +row.t; if (!RATES.some(r => Math.abs(rate - r) < 0.0015)) add('warn', `Tax is ${(rate * 100).toFixed(2)}% of taxable — mixed rates or a misread figure?`); }
-    if (GR.normInv(row.i) && dupKeys.has(dupKey(row))) add('err', 'Already in this month’s purchase register');
+    if (!row.own && GR.normInv(row.i) && dupKeys.has(dupKey(row))) add('err', 'Already in this month’s purchase register');
     return out;
   }
   const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -12758,7 +12787,7 @@ async function aiAvailable(clientId) {
 }
 
 // review window: read every file, let staff correct, then add to the month's purchase register
-async function readBillsDialog({ c, month, files, getRow, save, onAdded }) {
+async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales }) {
   if (!files || !files.length) return;
   const known = {};
   const cur = getRow();
@@ -12768,19 +12797,29 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded }) {
   const ai = await aiAvailable(c.id);
   const bills = [...files].map(f => ({ f, st: 'wait', row: {}, notes: [], method: '' }));
   const mLabel = `${MONTHS[+month.slice(5, 7) - 1]} ${month.slice(0, 4)}`;
-  const m = modal(`Read bills → purchase register · ${c.name} · ${mLabel}`, `<p class="muted small" style="margin-top:0">Each bill is read on this computer for free (e-invoice QR, PDF text, then text recognition)${ai.ok ? '. When the free reading is incomplete, AI reads it (small cost per bill)' : `. ${esc(ai.why || 'AI reading is off')}`}. <b>Check every figure</b> before adding.</p>
+  const m = modal(`Read bills → purchase / sales register · ${c.name} · ${mLabel}`, `<p class="muted small" style="margin-top:0">Each bill is read on this computer for free (e-invoice QR, PDF text, then text recognition)${ai.ok ? '. When the free reading is incomplete, AI reads it (small cost per bill)' : `. ${esc(ai.why || 'AI reading is off')}`}. <b>Check every figure</b> before adding.</p>
     <div data-bl></div>`, { wide: true, saveText: 'Add to purchase register', extra: '<span class="muted small" data-bsum></span>',
     onSave: async () => {
-      const okRows = bills.filter(b => b.st === 'done' && !b.skip);
+      const okAll = bills.filter(b => b.st === 'done' && !b.skip), own = okAll.filter(b => b.row.own), okRows = okAll.filter(b => !b.row.own);   // v149: own invoices → sales
       const blocked = okRows.filter(b => BILL.checks(b.row, { client: ctx.client, month, dupKeys }).some(x => x.lvl === 'err'));
-      if (!okRows.length) { toast('Nothing to add yet', true); return false; }
-      if (blocked.length) { toast(`${blocked.length} bill(s) still have errors (red) — fix them or untick “Add”`, true); return false; }
+      const blockedS = own.filter(b => BILL.checks(b.row, { client: ctx.client, month, dupKeys }).some(x => x.lvl === 'err'));
+      if (!okAll.length) { toast('Nothing to add yet', true); return false; }
+      if (blocked.length || blockedS.length) { toast(`${blocked.length + blockedS.length} bill(s) still have errors (red) — fix them or untick “Add”`, true); return false; }
+      if (own.length && !toSales) { toast('Open this from GST review of the month to add the client’s own invoices to the sales register', true); return false; }
+      let nS = 0;
+      if (own.length) {
+        const STD = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+        nS = toSales(own.map(b => { const r = b.row, t = Math.abs(+r.t || 0), g = Math.abs(+r.ig || 0) + Math.abs(+r.cg || 0) + Math.abs(+r.sg || 0), pc = t ? g / t * 100 : 0;
+          return { d: r.d, no: r.i, ty: r.cn ? 'Credit Note' : 'Invoice', name: r.n || '', gstin: r.g || '', hsn: r.hsn || '', tx: t, rate: STD.reduce((a, x) => Math.abs(x - pc) < Math.abs(a - pc) ? x : a, 0),
+            cess: Math.abs(+r.cs || 0) || undefined, exp: r.exp || undefined, rc: r.rc ? 'Yes' : undefined, src: 'bill', bill: b.f.name }; })) || 0;
+      }
+      if (!okRows.length) { if (onAdded && nS) onAdded(); return true; }
       const P = getRow().purchases || { rows: [] };
       const add = okRows.map(b => { const r = b.row, sgn = r.cn ? -1 : 1, a = k => Math.round(sgn * Math.abs(+r[k] || 0) * 100) / 100;
         return { g: r.g, n: r.n || '', i: r.i, d: r.d, t: a('t'), ig: a('ig'), cg: a('cg'), sg: a('sg'), cs: a('cs'), v: a('v'), cn: r.cn || undefined, rc: r.rc || undefined, src: 'BILL', bill: b.f.name, how: b.method }; });
       const names = [...new Set([...(String(P.file || '').split(' + ').filter(Boolean)), `${add.length} bill${add.length > 1 ? 's' : ''} read`])];
       await save({ purchases: { ...P, rows: [...(P.rows || []), ...add], file: names.join(' + '), source: P.source || 'bills', at: new Date().toISOString(), by: me.id } });
-      toast(`${add.length} bill${add.length > 1 ? 's' : ''} added to the purchase register`);
+      toast(`${add.length} bill${add.length > 1 ? 's' : ''} added to the purchase register${nS ? ` · ${nS} to GSTR-1 entry (sales)` : ''}`);
       if (onAdded) onAdded();
     } });
   const box = $('[data-bl]', m.el), sum = $('[data-bsum]', m.el);
@@ -12792,20 +12831,24 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded }) {
           <div class="bill-fn"><b>${esc(b.f.name)}</b><div class="muted tiny">${b.st === 'wait' ? 'Waiting…' : b.st === 'busy' ? esc(b.msg || 'Reading…') : b.st === 'fail' ? `<span class="late">${esc(b.err)}</span>` : `${esc(b.method)}${b.sumOk ? ' · figures add up ✓' : ''}`}</div></div>
           <span class="spacer"></span>${b.st === 'busy' ? '<span class="spin" aria-hidden="true"></span>' : ''}
           ${b.st === 'done' || b.st === 'fail' ? `${ai.ok && b.method !== 'AI' ? `<button class="btn sm" data-ai="${k}">Read with AI</button>` : ''}<label class="check small"><input type="checkbox" data-skip="${k}" ${b.skip ? '' : 'checked'}> Add</label>` : ''}</div>
-        ${b.st === 'done' ? `<div class="bill-f">${F.map(([f, l, ty]) => `<label class="${f === 'n' || f === 'g' ? 'wide' : ''}">${l}<input data-f="${f}" ${ty === 'date' ? 'type="date"' : ty === 'num' ? 'inputmode="decimal"' : ''} value="${esc(b.row[f] ?? '')}" ${f === 'g' ? 'maxlength="15" style="text-transform:uppercase"' : ''}></label>`).join('')}
-          <label class="check small"><input type="checkbox" data-f="cn" ${b.row.cn ? 'checked' : ''}> Credit note</label><label class="check small"><input type="checkbox" data-f="rc" ${b.row.rc ? 'checked' : ''}> Reverse charge</label></div>
-          <div class="bill-ck">${[...ck.map(x => `<span class="${x.lvl === 'err' ? 'late' : 'warn-t'}">${x.lvl === 'err' ? '✗' : '⚠'} ${esc(x.msg)}</span>`), ...(b.notes || []).map(n => `<span class="muted">ⓘ ${esc(n)}</span>`)].join('') || '<span class="ok-t">✓ All checks passed</span>'}</div>` : ''}</div>`; }).join('');
-    const done = bills.filter(b => b.st === 'done' && !b.skip);
-    sum.textContent = done.length ? `${done.length} to add · taxable ${gst$(done.reduce((s, b) => s + (+b.row.t || 0) * (b.row.cn ? -1 : 1), 0))} · ITC ${gst$(done.reduce((s, b) => s + ((+b.row.ig || 0) + (+b.row.cg || 0) + (+b.row.sg || 0) + (+b.row.cs || 0)) * (b.row.cn ? -1 : 1), 0))}` : '';
+        ${b.st === 'done' ? `<div class="bill-f">${F.map(([f, l0, ty]) => { const l = b.row.own ? ({ g: 'Customer GSTIN', n: 'Customer' }[f] || l0) : l0; return `<label class="${f === 'n' || f === 'g' ? 'wide' : ''}">${l}<input data-f="${f}" ${ty === 'date' ? 'type="date"' : ty === 'num' ? 'inputmode="decimal"' : ''} value="${esc(b.row[f] ?? '')}" ${f === 'g' ? 'maxlength="15" style="text-transform:uppercase"' : ''}></label>`; }).join('')}
+          <label class="check small"><input type="checkbox" data-f="cn" ${b.row.cn ? 'checked' : ''}> Credit note</label><label class="check small"><input type="checkbox" data-f="rc" ${b.row.rc ? 'checked' : ''}> Reverse charge</label>
+          <label class="check small" title="The client issued this invoice — add it to the sales register (GSTR-1 entry) instead of purchases"><input type="checkbox" data-f="own" ${b.row.own ? 'checked' : ''}> Client’s own sale</label>${b.row.own && b.row.exp ? `<span class="muted small">${esc(b.row.exp)}</span>` : ''}</div>
+          <div class="bill-ck">${[...ck.map(x => `<span class="${x.lvl === 'err' ? 'late' : x.lvl === 'info' ? 'muted' : 'warn-t'}">${x.lvl === 'err' ? '✗' : x.lvl === 'info' ? 'ⓘ' : '⚠'} ${esc(x.msg)}</span>`), ...(b.notes || []).map(n => `<span class="muted">ⓘ ${esc(n)}</span>`)].join('') || '<span class="ok-t">✓ All checks passed</span>'}</div>` : ''}</div>`; }).join('');
+    const done0 = bills.filter(b => b.st === 'done' && !b.skip), dS = done0.filter(b => b.row.own), done = done0.filter(b => !b.row.own);
+    const sb0 = $('[data-save]', m.el); if (sb0) sb0.textContent = dS.length && done.length ? `Add ${done.length} to purchases · ${dS.length} to sales` : dS.length ? 'Add to sales register' : 'Add to purchase register';
+    sum.textContent = dS.length ? `${dS.length} to sales (GSTR-1 entry) · taxable ${gst$(dS.reduce((s, b) => s + (+b.row.t || 0) * (b.row.cn ? -1 : 1), 0))}${done.length ? ' · ' : ''}` : '';
+    sum.textContent += done.length ? `${done.length} to add · taxable ${gst$(done.reduce((s, b) => s + (+b.row.t || 0) * (b.row.cn ? -1 : 1), 0))} · ITC ${gst$(done.reduce((s, b) => s + ((+b.row.ig || 0) + (+b.row.cg || 0) + (+b.row.sg || 0) + (+b.row.cs || 0)) * (b.row.cn ? -1 : 1), 0))}` : '';
   };
   const reCheck = k => { const el = $(`[data-b="${k}"]`, box), b = bills[k]; if (!el) return; const ck = BILL.checks(b.row, { client: ctx.client, month, dupKeys });
     el.classList.toggle('has-err', ck.some(x => x.lvl === 'err'));
-    $('.bill-ck', el).innerHTML = [...ck.map(x => `<span class="${x.lvl === 'err' ? 'late' : 'warn-t'}">${x.lvl === 'err' ? '✗' : '⚠'} ${esc(x.msg)}</span>`), ...(b.notes || []).map(n => `<span class="muted">ⓘ ${esc(n)}</span>`)].join('') || '<span class="ok-t">✓ All checks passed</span>'; };
+    $('.bill-ck', el).innerHTML = [...ck.map(x => `<span class="${x.lvl === 'err' ? 'late' : x.lvl === 'info' ? 'muted' : 'warn-t'}">${x.lvl === 'err' ? '✗' : x.lvl === 'info' ? 'ⓘ' : '⚠'} ${esc(x.msg)}</span>`), ...(b.notes || []).map(n => `<span class="muted">ⓘ ${esc(n)}</span>`)].join('') || '<span class="ok-t">✓ All checks passed</span>'; };
   box.addEventListener('input', e => { const f = e.target.dataset.f, el = e.target.closest('[data-b]'); if (!f || !el) return; const b = bills[+el.dataset.b];
     b.row[f] = e.target.type === 'checkbox' ? e.target.checked || undefined : ['t', 'ig', 'cg', 'sg', 'cs', 'v'].includes(f) ? GR.amt(e.target.value) : f === 'g' ? e.target.value.trim().toUpperCase() : e.target.value.trim();
     if (f === 'g' && known[b.row.g] && !b.row.n) { b.row.n = known[b.row.g]; $('[data-f=n]', el).value = b.row.n; }
     reCheck(+el.dataset.b); });
-  box.addEventListener('change', e => { if (e.target.dataset.f === 'cn' || e.target.dataset.f === 'rc') { const el = e.target.closest('[data-b]'); bills[+el.dataset.b].row[e.target.dataset.f] = e.target.checked || undefined; reCheck(+el.dataset.b); }
+  box.addEventListener('change', e => { if (e.target.dataset.f === 'own') { const el = e.target.closest('[data-b]'); bills[+el.dataset.b].row.own = e.target.checked || undefined; draw(); return; }
+    if (e.target.dataset.f === 'cn' || e.target.dataset.f === 'rc') { const el = e.target.closest('[data-b]'); bills[+el.dataset.b].row[e.target.dataset.f] = e.target.checked || undefined; reCheck(+el.dataset.b); }
     if (e.target.dataset.skip != null) { bills[+e.target.dataset.skip].skip = !e.target.checked; draw(); } });
   box.addEventListener('click', async e => {
     const z = e.target.dataset.zoom; if (z != null) { const u = URL.createObjectURL(bills[+z].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); return; }
