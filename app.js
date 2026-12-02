@@ -10262,7 +10262,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v147';
+const APP_VER = 'jlr-shell-v148';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -12497,13 +12497,14 @@ const BILL = (() => {
     while ((m = NUM.exec(str))) {
       const before = str.slice(Math.max(0, m.index - 2), m.index), after = str.slice(m.index + m[0].length, m.index + m[0].length + 2);
       if (/@\s*$/.test(before) || /^\s*%/.test(after)) continue;
+      if (/^\d{9,}$/.test(m[1])) continue;   // v148: bank a/c, phone, CIN parts — not amounts
       const x = parseFloat(m[1].replace(/,/g, '')); if (isFinite(x)) out.push(x);
     }
     return out;
   }
   const HEADS = [
     ['ig', /\b(igst|integrated\s+tax)\b/i], ['cg', /\b(cgst|central\s+tax)\b/i], ['sg', /\b(sgst|utgst|state\s*\/?\s*ut\s+tax|state\s+tax)\b/i], ['cs', /\b(cess)\b/i],
-    ['v', /(grand\s*total|total\s*invoice\s*(value|amount)|invoice\s*(total|value|amount)|total\s*amount\s*(after\s*tax|payable)?|net\s*(amount|payable|total)|amount\s*payable|total\s*value|bill\s*amount|total\s*\(?(inr|rs)\.?\)?)/i],
+    ['v', /(grand\s*total|total\s*invoice\s*(value|amount)|invoice\s*(total|value|amount)|total\s*amount\s*(after\s*tax|payable)?|net\s*(amount|payable|total)|amount\s*payable|total\s*value|bill\s*amount|total\s*\(?(inr|rs)\.?\)?|\btotal(?=\s*[:\-]?\s*(₹|\$|rs\.?\s|inr\s)))/i],   // v148: Zoho "Total ₹4,29,544.78"
     ['t', /(taxable\s*(value|amount|amt|val)?|assessable\s*value|sub\s*-?\s*total|total\s*before\s*tax|amount\s*before\s*tax)/i]
   ];
   const RATES = [0.05, 0.12, 0.18, 0.28, 0.40, 0.03, 0.0025, 0.015, 0.01, 0.06, 0.075, 0.14];
@@ -12522,7 +12523,7 @@ const BILL = (() => {
       });
       // tax-summary "Total" row of a table: every number may be one of the totals
       if (/^\s*(sub\s*)?total\b/i.test(ln) && !clean.some(x => x.h === 'v')) { const n = nums(ln); if (n.length >= 2) ['t', 'v', 'ig', 'cg', 'sg'].forEach(h => c[h].push(...n)); }
-      c.all.push(...nums(ln).filter(x => x >= 1));
+      if (!/a\/?c\s*(no|number)|account|ifsc|phone|mobile|udyam|\bcin\b|\bctc\b|\b(sac|hsn)\b/i.test(ln)) c.all.push(...nums(ln).filter(x => x >= 1));   // v148
     });
     return c;
   }
@@ -12547,10 +12548,11 @@ const BILL = (() => {
       if (intra === true && ig) sc -= 3; if (intra === false && (cg || sg)) sc -= 3;
       if (t == null) sc -= 1;
       sc += Math.log10(1 + tt) * 0.01;
-      if (!best || sc > best.sc) best = { sc, t: tt, v: v != null ? v : r2(tt + tax), ig, cg, sg, cs, d, rate };
+      if (!tax && t != null && v != null && d <= 1.01) sc += 4;   // v148: zero-rated (0% IGST / export) — labelled taxable = total
+      if (!best || sc > best.sc) best = { sc, t: tt, v: v != null ? v : r2(tt + tax), ig, cg, sg, cs, d, rate, lab: t != null };
     }
     if (!best) return null;
-    best.ok = best.d != null && best.d <= 1.01 && (best.ig || best.cg === best.sg || Math.abs(best.cg - best.sg) <= 0.51) && RATES.some(r => Math.abs(best.rate - r) < 0.0015);
+    best.ok = best.d != null && best.d <= 1.01 && (best.ig || best.cg === best.sg || Math.abs(best.cg - best.sg) <= 0.51) && (RATES.some(r => Math.abs(best.rate - r) < 0.0015) || (!best.ig && !best.cg && !best.sg && best.lab));
     return best;
   }
   const DATE_RE = /(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{1,2}[\s\-]?[A-Za-z]{3,9}[\s\-,']*\d{2,4}|\d{4}-\d{2}-\d{2})/;
@@ -12564,7 +12566,7 @@ const BILL = (() => {
     const SKIP = /tax\s*invoice|invoice|original|duplicate|triplicate|recipient|gstin|gst\s*no|phone|ph[:.]|mobile|mob[:.]|e-?mail|www\.|@|address|road|street|\bst\b|nagar|salai|\bno\b[.:]|pin\s*code|pincode|state\s*(name|code)|cin\b|pan\b|fssai|udyam|irn|ack|e-?way|bill\s*of\s*supply|cash\s*memo|credit\s*note|debit\s*note|^page|^\d|signature|declaration|place of supply|dated|^to$|^m\/s/i;
     const CO = /\b(pvt|private|ltd|limited|llp|enterprises?|traders?|trading|agenc(y|ies)|industries|services|stores|solutions|corporation|company|& ?co|and co|associates|distributors|suppliers|exports|imports|mart|electricals?|hardwares?|motors|textiles|pharma|foods|chemicals|engineering|technologies|systems|infotech|logistics|transports?)\b/i;
     const lim = buyerAt >= 0 ? buyerAt : lines.length;
-    const ok = l => l && l.length >= 3 && l.length <= 70 && /[A-Za-z]{3}/.test(l) && !SKIP.test(l);
+    const ok = l => l && l.length >= 3 && l.length <= 70 && /[A-Za-z]{3}/.test(l) && !SKIP.test(l) && !/^\s*india\s*$|\b\d{6}\b|^\s*(tamil\s*nadu|karnataka|kerala|maharashtra|telangana|andhra\s*pradesh|delhi|gujarat)\s*$/i.test(l);   // v148: not the country / pincode line
     const co = lines.slice(0, Math.min(lim, 25)).find(l => ok(l) && CO.test(l));
     if (co) return co.replace(/\s{2,}.*/, '').replace(/^for\s+/i, '').trim();
     if (gLine > 0) for (let k = gLine - 1; k >= Math.max(0, gLine - 6); k--) if (ok(lines[k])) return lines[k].replace(/\s{2,}.*/, '').trim();
@@ -12588,7 +12590,7 @@ const BILL = (() => {
       v: +o.TotInvVal || 0, cn: /^CRN$/i.test(o.DocTyp || '') || undefined, dn: /^DBN$/i.test(o.DocTyp || '') || undefined, irn: o.Irn || '', hsn: o.MainHsnCode || '', items: +o.ItemCnt || 0 };
   }
   // text (PDF text layer or OCR) + optional QR → purchase-register row with confidence notes
-  function extract(text, { client = '', qr = null, known = {} } = {}) {
+  function extract(text, { client = '', qr = null, known = {}, name = '' } = {}) {
     const lines = String(text || '').split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim());
     const flat = lines.join('\n');
     const gl = findGstins(flat), own = String(client || '').toUpperCase();
@@ -12597,7 +12599,7 @@ const BILL = (() => {
     const buyerAt = lines.findIndex(l => /\b(bill(ed)?\s*to|buyer|consignee|ship(ped)?\s*to|recipient|customer|sold\s*to|details\s*of\s*receiver)\b/i.test(l));
     let i = '', d = '';
     for (let k = 0; k < lines.length && !i; k++) {
-      const m = lines[k].match(INV_RE);
+      const m = lines[k].match(INV_RE) || lines[k].match(/^\s*#\s*:\s*([A-Za-z0-9][A-Za-z0-9\/\-_.]{0,19})/);   // v148: Zoho prints the label as just "#"
       if (m && !BAD_INV.test(m[1]) && /\d/.test(m[1])) i = m[1].replace(/[.,:]+$/, '');
       else if (m && BAD_INV.test(m[1]) || /^\s*(invoice|bill)\s*(no|number)\.?\s*$/i.test(lines[k])) { const nx = (lines[k + 1] || '').trim().split(/\s{2,}|\t/)[0]; if (/^[A-Za-z0-9][A-Za-z0-9\/\-_.]{0,19}$/.test(nx) && /\d/.test(nx) && !DATE_RE.test(nx)) i = nx; }
     }
@@ -12612,6 +12614,10 @@ const BILL = (() => {
     const out = { g, n: known[g] || (g ? supplierName(lines, gLine, buyerAt) : supplierName(lines, -1, buyerAt)), i: (qr && qr.i) || i, d: (qr && qr.d) || d,
       t: s ? r2(s.t) : 0, ig: s ? r2(s.ig) : 0, cg: s ? r2(s.cg) : 0, sg: s ? r2(s.sg) : 0, cs: s ? r2(s.cs) : 0, v: s ? r2(s.v) : r2(qr && qr.v || 0),
       cn: (qr && qr.cn) || cn, rc, irn: qr && qr.irn || undefined };
+    const ownAt = own ? lines.findIndex(l => findGstins(l).includes(own)) : -1;
+    const nm = String(name || '').toLowerCase().replace(/\b(m\/s\.?|pvt|private|ltd\.?|limited|llp)\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const nameAt = nm.length >= 4 && buyerAt > 0 ? lines.slice(0, buyerAt).findIndex(l => l.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().startsWith(nm)) : -1;
+    if ((ownAt >= 0 && buyerAt >= 0 && ownAt < buyerAt || !g && nameAt >= 0 && nameAt < 3) && !(qr && qr.buyer === own)) out.own = true;   // v148: client's GSTIN (or name, at the top) above "Bill to" → the client issued this bill   // v148: client's GSTIN above "Bill to" → the client issued this bill
     return { row: out, sumOk: !!(s && s.ok), buyerSeen: own ? gl.includes(own) : null, qrBuyerOk: qr && own ? qr.buyer === own : null, gstins: gl };
   }
   // review checks for one row
@@ -12620,6 +12626,7 @@ const BILL = (() => {
     const add = (lvl, msg) => out.push({ lvl, msg });
     if (!row.g) add('err', 'Supplier GSTIN missing'); else if (!gstinCheck(row.g)) add('err', 'GSTIN check digit is wrong — re-check the GSTIN');
     else if (row.g === own) add('err', 'This is the client’s own GSTIN — enter the supplier’s');
+    if (row.own) add('err', 'The client is the seller on this bill — it is the client’s own sales invoice; add it to the sales register, not purchases');
     if (!row.i) add('err', 'Invoice no. missing'); else if (String(row.i).length > 16) add('warn', 'Invoice no. is longer than 16 characters');
     if (!row.d) add('err', 'Date missing');
     else { if (month && row.d.slice(0, 7) !== month) add('warn', `Dated ${row.d.split('-').reverse().join('-')} — not in this month`); if (row.d > isoToday()) add('err', 'Date is in the future'); }
@@ -12713,7 +12720,7 @@ async function readBillFree(file, ctx, note = () => {}) {
     for (const cv of cvs.slice(0, 2)) { const r = await w.recognize(canvasOf(cv, 2400)); text += (r.data && r.data.text || '') + '\n'; }
     method = 'Text recognition';
   }
-  const x = BILL.extract(text, { client: ctx.client, qr, known: ctx.known || {} });
+  const x = BILL.extract(text, { client: ctx.client, qr, known: ctx.known || {}, name: ctx.name || '' });
   const notes = [];
   if (qr) notes.push('E-invoice QR read — GSTIN, invoice no., date and total are exact');
   if (x.qrBuyerOk === false) notes.push(`QR says the buyer is ${qr.buyer}, not the client`);
@@ -12757,7 +12764,7 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded }) {
   const cur = getRow();
   [...((cur.gstr2b || {}).rows || []), ...((cur.purchases || {}).rows || [])].forEach(x => { if (x.g && x.n && !known[x.g]) known[x.g] = x.n; });
   const dupKeys = new Set(((cur.purchases || {}).rows || []).map(BILL.dupKey));
-  const ctx = { client: String(c.gstin || '').toUpperCase(), clientId: c.id, known };
+  const ctx = { client: String(c.gstin || '').toUpperCase(), clientId: c.id, known, name: c.name || '' };
   const ai = await aiAvailable(c.id);
   const bills = [...files].map(f => ({ f, st: 'wait', row: {}, notes: [], method: '' }));
   const mLabel = `${MONTHS[+month.slice(5, 7) - 1]} ${month.slice(0, 4)}`;
