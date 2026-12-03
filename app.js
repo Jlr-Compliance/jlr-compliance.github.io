@@ -6590,6 +6590,9 @@ async function openMailFile(path, asFile) {
 
 // v47 client groups: each file of a mail has its own company (files[i].client_id); old mails use the mail's client
 const mailFileClient = (m, f) => f.client_id !== undefined ? f.client_id : m.client_id;
+// v159: TDS data by mail — button to the TDS payment working; a mail that is clearly about TDS hides the GST buttons
+const mailTdsish = (m, f) => /\btds\b|\b19[2-5][a-z]?\b|\b39[2-4]\b|\b26q\b|\b24q\b/i.test(`${m.subject || ''} ${f.name || ''}`) && !/\bgst(r|in)?\b/i.test(f.name || '');
+const mailTdsOk = (c, f) => !!c && !!c.id && ((c.services || []).includes('TDS') || !!c.tan) && /\.(pdf|xlsx|xls|csv)$/i.test(f.name || '');
 const mailUnsorted = m => (m.files || []).filter(f => !f.split && !mailFileClient(m, f)).length;
 // companies a file of this mail can be put under: the group's companies, else clients that have the sender's address
 const mailChoices = m => {
@@ -6620,7 +6623,7 @@ VIEWS.inbox = async v => {
           ${m.snippet ? `<div class="mail-snip muted small">${esc(m.snippet.slice(0, 220))}${m.snippet.length > 220 ? '…' : ''}</div>` : ''}
           <div class="mail-files">${(m.files || []).map((f, i) => { const fid = mailFileClient(m, f), fc = clientById(fid) || {}; return `<div class="mail-file ${multi && !fid && !f.split ? 'unsorted' : ''}"><span class="pill ${MAIL_KIND[f.kind] ? MAIL_KIND[f.kind][1] : 'a'} small">${(MAIL_KIND[f.kind] || ['File'])[0]}</span>
             <span class="mail-fn">${esc(f.name)}</span><span class="muted small">${Math.max(1, Math.round((f.size || 0) / 1024))} KB</span>
-            <button class="btn sm" data-dl="${i}">Download</button>${['pdf', 'image'].includes(f.kind) && fc.gstin ? `<button class="btn sm primary" data-rb="${i}" title="Read this bill into the purchase register">Read bill</button>` : ''}${['purchases', 'excel'].includes(f.kind) && /\.(xlsx|xls|csv)$/i.test(f.name) && (multi || fc.group_id) ? `<button class="btn sm primary" data-split="${i}" title="Read the purchase register and split the bills between the companies (Branch column)">Read &amp; split purchases</button>` : ''}${f.split ? `<span class="pill g small" title="${esc((f.split.done || []).join(' · '))}">Split ✓ ${(f.split.companies || []).length} companies</span>` : ''}${['sales', 'purchases', 'gstr2b', 'excel', 'json'].includes(f.kind) && fc.gstin ? `<button class="btn sm primary" data-imp="${i}">Import to GST review</button>` : ['sales', 'excel'].includes(f.kind) && multi && !fid && /\.(xlsx|xls|csv)$/i.test(f.name) ? `<button class="btn sm primary" data-imp="${i}" title="Open this file in one company's GST review (the file stays here, so it can be read for the other company too)">Import for a company…</button>` : ''}${multi && !f.split ? `<span class="mail-co">${fid ? `<span class="small">→ <b>${esc(fc.name || 'Company')}</b>${f.how && f.how !== 'sender' ? ` <span class="muted">(${esc(f.how)})</span>` : ''}</span>` : `<span class="pill a small" title="${esc(f.how || '')}">Needs sorting</span>`}
+            <button class="btn sm" data-dl="${i}">Download</button>${mailTdsOk(fc, f) ? `<button class="btn sm ${mailTdsish(m, f) ? 'primary' : ''}" data-tdsp="${i}" title="Read this file into the client's TDS payment working for ${esc(monthLbl(m.period))}">TDS payment working</button>` : ''}${['pdf', 'image'].includes(f.kind) && fc.gstin && !mailTdsish(m, f) ? `<button class="btn sm primary" data-rb="${i}" title="Read this bill into the purchase register">Read bill</button>` : ''}${['purchases', 'excel'].includes(f.kind) && /\.(xlsx|xls|csv)$/i.test(f.name) && (multi || fc.group_id) ? `<button class="btn sm primary" data-split="${i}" title="Read the purchase register and split the bills between the companies (Branch column)">Read &amp; split purchases</button>` : ''}${f.split ? `<span class="pill g small" title="${esc((f.split.done || []).join(' · '))}">Split ✓ ${(f.split.companies || []).length} companies</span>` : ''}${['sales', 'purchases', 'gstr2b', 'excel', 'json'].includes(f.kind) && fc.gstin && !mailTdsish(m, f) ? `<button class="btn sm primary" data-imp="${i}">Import to GST review</button>` : ['sales', 'excel'].includes(f.kind) && multi && !fid && /\.(xlsx|xls|csv)$/i.test(f.name) ? `<button class="btn sm primary" data-imp="${i}" title="Open this file in one company's GST review (the file stays here, so it can be read for the other company too)">Import for a company…</button>` : ''}${multi && !f.split ? `<span class="mail-co">${fid ? `<span class="small">→ <b>${esc(fc.name || 'Company')}</b>${f.how && f.how !== 'sender' ? ` <span class="muted">(${esc(f.how)})</span>` : ''}</span>` : `<span class="pill a small" title="${esc(f.how || '')}">Needs sorting</span>`}
               <select class="mail-pick" data-pick="${i}" aria-label="Company for ${esc(f.name)}"><option value="">${fid ? 'Change company…' : 'Choose company…'}</option>${ch.filter(x => x.id !== fid).map(x => `<option value="${x.id}">${esc(x.name)}${x.gstin ? ' · ' + esc(x.gstin) : ''}</option>`).join('')}</select></span>` : ''}</div>`; }).join('')}</div>
           <div class="mail-foot">${ts.length ? `<span class="small">✓ Marked data received: ${ts.map(t => `<a href="#/work" class="tag-link">${esc(t.return_name)} · ${esc(t.period)}</a>`).join(', ')}</span>`
             : `<span class="small muted">No “Pending data” work found for ${monthLbl(m.period)} — mark it on the work item if needed.</span>`}
@@ -6671,6 +6674,15 @@ VIEWS.inbox = async v => {
         if (b.dataset.st === 'Done' && mailUnsorted(m) && !confirm(`${mailUnsorted(m)} file(s) in this mail are not under any company yet.\n\nMark the mail Done anyway?`)) return;
         const patch = { status: b.dataset.st, handled_by: b.dataset.st === 'New' ? null : me.id, handled_at: b.dataset.st === 'New' ? null : new Date().toISOString() };
         await must(sb.from('mail_inbox').update(patch).eq('id', m.id)); Object.assign(m, patch); draw(); refreshMailBadge();
+      }
+      if (b.dataset.tdsp) {      // v159: open TDS working → Payment working for the file's client and the mail's month, file loaded
+        const f = m.files[+b.dataset.tdsp], cid = mailFileClient(m, f); if (!cid) throw new Error('Choose the company for this file first');
+        b.disabled = true; b.textContent = 'Opening…';
+        const file = await openMailFile(f.path, true);
+        if (tdsDirty && !confirm('TDS working has unsaved entries. Open this file and drop them?')) { b.disabled = false; b.textContent = 'TDS payment working'; return; }
+        tdsClient = cid; tdsMonth = (m.period || '').slice(0, 7) || prevMonth(); tdsQ = tdsQOf(tdsMonth); tdsTab = 'pay'; tdsDraft = null; tdsDirty = false; tdsPayOn = '';
+        pendingTdsImport = { client: cid, month: tdsMonth, file, mailId: m.id };
+        location.hash = '#/tds'; return;
       }
       if (b.dataset.rb) {
         const fcid = mailFileClient(m, m.files[+b.dataset.rb]), bf = (m.files || []).filter(x => ['pdf', 'image'].includes(x.kind) && mailFileClient(m, x) === fcid);
@@ -13183,6 +13195,7 @@ function tdsCalcRows(rows) {
       if (r.reason === 'Y' && ((t.fy && ytd > t.fy) || (t.one && amt > t.one) || (t.pm && pmBefore + amt > t.pm) || (!t.fy && !t.one && !t.pm && !t.over))) err.push('threshold crossed – TDS is due');
       if (r.reason === 'T' && s.k !== '194C') err.push('reason T is only for 194C (393(1) Sl. 6(i))');
     }
+    if (/^Section guessed/.test(r.remarks || '')) warn.push('section guessed from the rate – check it and clear the remark');
     const ded = r.ded_on || r.paid_on;
     const lateM = r.ded_on && r.paid_on && r.ded_on > r.paid_on ? monthsSpan(r.paid_on, r.ded_on) : 0;
     if (lateM) warn.push(`deducted late – interest 1% × ${lateM} month${lateM > 1 ? 's' : ''}`);
@@ -13318,7 +13331,7 @@ const tdsPayLine = (s, type, fy0) => {
   const sub = s.k === '194C' ? (type === 'IND' ? ' D(a) · Individual / HUF' : ' D(b) · Others') : '';
   return { key: s.k + (s.k === '194C' ? '|' + (type === 'IND' ? 'IND' : 'OTH') : ''), label: (tdsNewAct(fy0) ? `${s.n}${sub} [old ${s.o}]` : `${s.o}${sub} [new ${s.n}]`), code: tdsPayCode(s, type) };
 };
-let tdsPayOn = '';   // "paying on" date for the interest (blank = due date, or today once it is past)
+let tdsPayOn = '', pendingTdsImport = null, tdsMailId = null;   // v159: file from Client mail → Payment working   // "paying on" date for the interest (blank = due date, or today once it is past)
 function tdsPayData(ctx, payOn) {
   const ym = tdsMonth, cl = tdsCalcRows(tdsYearRows(ctx)), ent = tdsMonthOf(ctx, ym), m = new Map();
   ent.forEach(r => { const x = cl.get(r); if (!x || !x.s) return;
@@ -13336,7 +13349,7 @@ function tdsPayment(body, ctx) {
   const draw = () => {
     const P = tdsPayData(ctx, payOn()), cl = P.cl;
     const paid = ctx.challans.filter(x => x.month.slice(0, 7) === ym && x.paid_on).reduce((a, x) => a + num(x.tds) + num(x.intr), 0);
-    const rw = x => x.warn.filter(w => /^TDS |no PAN|rate below|deducted late/.test(w));   // rate / PAN notes only (threshold notes stay on Deductions)
+    const rw = x => x.warn.filter(w => /^TDS |no PAN|rate below|deducted late|section guessed/.test(w));   // rate / PAN notes only (threshold notes stay on Deductions)
     const flag = P.ent.filter(r => { const x = cl.get(r); return x && (!x.ok || rw(x).length); });
     const nErr = P.ent.filter(r => cl.get(r) && !cl.get(r).ok).length;
     body.innerHTML = `<div class="bento-stats card stats4" style="margin-bottom:14px">
@@ -13361,17 +13374,16 @@ function tdsPayment(body, ctx) {
         <div class="toolbar" style="margin-top:8px"><button class="btn sm" id="tpyXl" ${P.lines.length ? '' : 'disabled'}>Download payment working (Excel)</button>
           <button class="btn sm" id="tpyChl">Record challans →</button><button class="btn sm" id="tpyTp">Send TDS payment intimation to client →</button></div></div>
       <div class="card" style="margin-top:12px"><h3 style="margin-top:0">3. Rate check — ${flag.length ? `${flag.length} row${flag.length > 1 ? 's' : ''} to look at` : 'all rows OK'}</h3>
+        ${P.ent.some(r => /^Section guessed/.test(r.remarks || '')) ? `<div class="g1-bar"><span class="small">The file had no section column — sections were taken from the rate (1% → 194C, 10% → 194J(b) …). Change any wrong one in Deductions.</span><span class="spacer"></span><button class="btn sm" id="tpyGuessOk">Sections are right — clear the notes</button></div>` : ''}
         <p class="muted small" style="margin-top:0">TDS ÷ total against the section rate for the deductee type (4th letter of the PAN: P / H individual, C company, F firm…). Lower rate with a certificate → set reason A and the certificate no. in Deductions.</p>
         ${flag.length ? `<div class="table-wrap"><table><thead><tr><th>Vendor</th><th>Bill / txn</th><th>PAN</th><th>Section</th><th class="r">Total</th><th class="r">TDS</th><th class="r">TDS %</th><th class="r">At section rate</th><th>Check</th></tr></thead><tbody>
           ${flag.map(r => { const x = cl.get(r), mine = x.auto == null ? null : x.auto; return `<tr class="${x.ok ? '' : 'overdue'}"><td class="wrap">${esc(r.name || '')}</td><td class="small">${esc(r.bill || '')}</td><td class="small">${esc(r.pan || '—')}${r.pan ? ` <span class="muted">(${esc(String(r.pan)[3] || '')})</span>` : ''}</td>
             <td class="small">${esc(tdsSecShort(x.s, fy0))}</td><td class="r">${inr(r.amount)}</td><td class="r">${inr(x.tds)}</td><td class="r">${pct(x.tds, num(r.amount))}</td><td class="r">${mine == null ? '—' : inr(mine) + ` <span class="muted small">@${x.rate}%</span>`}</td>
             <td class="small wrap ${x.ok ? '' : 'late'}" style="min-width:220px">${esc((x.ok ? rw(x) : x.err).join('; '))}</td></tr>`; }).join('')}</tbody></table></div>` : ''}</div>`;
   };
-  body.onchange = async e => {
-    if (e.target.id === 'tpyOn') { tdsPayOn = e.target.value; draw(); return; }
-    if (e.target.id !== 'tpyImp' || !e.target.files[0]) return;
+  const runImport = async (file, from) => {
     try {
-      const got = await tdsImport(e.target.files[0]);
+      const got = await tdsImport(file);
       if (!got.ok.length) { toast('No rows found in the file' + (got.bad.length ? ' — ' + got.bad[0] : ''), true); return; }
       const out = got.ok.filter(r => r.paid_on && r.paid_on.slice(0, 7) !== ym);
       const sig = r => [lc(r.name), lc(r.bill), Math.round(num(r.amount))].join('|');
@@ -13380,23 +13392,35 @@ function tdsPayment(body, ctx) {
       const filled = rows.filter(r => r.name || r.amount || r.sec); rows.length = 0; rows.push(...filled, ...add);
       tdsDirty = add.length > 0 || tdsDirty; keep(); draw();
       const dup = got.ok.length - out.length - add.length;
-      toast(`${add.length} row${add.length === 1 ? '' : 's'} read from "${got.sheet}"${dup ? ` · ${dup} already there` : ''}${out.length ? ` · ${out.length} dated outside ${monthLabel(ym)} left out` : ''}${got.bad.length ? ` · ${got.bad.length} section${got.bad.length > 1 ? 's' : ''} not understood (fix in Deductions)` : ''} — check and Save`, !!got.bad.length);
+      toast(`${add.length} row${add.length === 1 ? '' : 's'} read from ${from || `"${got.sheet}"`}${dup ? ` · ${dup} already there` : ''}${out.length ? ` · ${out.length} dated outside ${monthLabel(ym)} left out` : ''}${got.bad.length ? ` · ${got.bad.length} row${got.bad.length > 1 ? 's' : ''} without a section (fix in Deductions)` : ''} — check and Save`, !!got.bad.length);
     } catch (err) { toast(friendly(err), true); }
-    e.target.value = '';
+  };
+  body.onchange = async e => {
+    if (e.target.id === 'tpyOn') { tdsPayOn = e.target.value; draw(); return; }
+    if (e.target.id !== 'tpyImp' || !e.target.files[0]) return;
+    tdsMailId = null; await runImport(e.target.files[0]); e.target.value = '';
   };
   body.onclick = async e => {
     const id = e.target.id;
+    if (id === 'tpyGuessOk') { rows.forEach(r => { if (/^Section guessed/.test(r.remarks || '')) r.remarks = String(r.remarks).replace(/^Section guessed[^·]*(· )?/, '').trim(); }); tdsDirty = true; keep(); draw(); return; }
     if (id === 'tpyDed') { tdsTab = 'ded'; route(); }
     if (id === 'tpyChl') { tdsTab = 'chl'; route(); }
     if (id === 'tpyTp') { if (tdsDirty) { toast('Save the entries first', true); return; } tpTab = 'TDS'; tpMonth = ym; location.hash = '#/taxpay'; }
     if (id === 'tpyXl') tdsPayExcel(ctx, tdsPayData(ctx, payOn()), payOn());
     if (id === 'tpySave') {
       e.target.disabled = true;
-      try { await tdsSaveMonth(ctx, rows, tdsCalcRows(tdsYearRows(ctx))); tdsDirty = false; tdsDraft = null; toast('TDS entries saved'); route(); }
+      try { await tdsSaveMonth(ctx, rows, tdsCalcRows(tdsYearRows(ctx))); tdsDirty = false; tdsDraft = null;
+        if (tdsMailId) { const id = tdsMailId; tdsMailId = null; await safe(sb.from('mail_inbox').update({ status: 'Done', handled_by: me.id, handled_at: new Date().toISOString() }).eq('id', id)); refreshMailBadge(); toast('TDS entries saved · client mail marked Done'); }
+        else toast('TDS entries saved');
+        route(); }
       catch (err) { toast(friendly(err), true); e.target.disabled = false; }
     }
   };
   draw();
+  if (pendingTdsImport && pendingTdsImport.client === c.id && pendingTdsImport.month === ym) {   // v159: file sent from Client mail
+    const pi = pendingTdsImport; pendingTdsImport = null; tdsMailId = pi.mailId || null;
+    runImport(pi.file, `the mail file "${pi.file.name}"`);
+  }
 }
 async function tdsPayExcel(ctx, P, payOn) {
   const X = await loadXlsxFull(), wb = X.utils.book_new(), ym = tdsMonth, cl = P.cl;
@@ -13570,9 +13594,9 @@ const TDS_IMP = {
   amount: [/^amount$|amount paid|amount credited|gross|^total$|total amount|bill amount|invoice (value|amount)|taxable/],
   net: [/after tds|net (amount|payable)|^net$/],
   tds_man: [/^tds$|^tds amount|tds deducted|^tds \(/, /^tds(?!.*(rate|check|sec|date))/],
-  rate: [/^rate|tds rate$|rate ?%|rate\(%\)/],
-  reason: [/reason/], ded_on: [/deducted on|deduction date/], cert: [/cert/], remarks: [/remark|narration/],
-  bill: [/transaction|txn|bill|voucher|invoice no|inv no|ref|doc(ument)? no/],
+  rate: [/^rate|tds rate$|rate ?%|rate\(%\)|percent/],
+  reason: [/reason/], ded_on: [/deducted on|deduction date/], cert: [/cert/], remarks: [/remark|narration/], desc: [/project|role|description|particular|nature of (work|service)|designation/], desc2: [/project|role|description|particular|designation/],
+  bill: [/transaction|txn|bill|voucher|invoice no|inv no|ref|doc(ument)? no/, /emp(loyee)?\.? ?(no|code|id)/],
   paid_on: [/^date|bill date|invoice date|paid|credit|posting/],
 };
 function tdsImpHead(row) {   // column index per field for one header row (-1 = not there)
@@ -13585,8 +13609,49 @@ function tdsImpHead(row) {   // column index per field for one header row (-1 = 
   ix.score = ['name', 'sec', 'pan', 'amount', 'tds_man'].filter(k => ix[k] >= 0).length;
   return ix;
 }
+// v159: a TDS working sent as PDF — rebuild the table from the text positions (header cells → columns; wrapped lines joined)
+async function tdsPdfSheets(file) {
+  const pdfjs = await pdfLib(), doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const { items, chars } = await pdfItems(doc, 15);
+  if (chars < 20) throw new Error('This PDF has no text (a scan / photo) — ask the client for the Excel, or type the rows in Deductions');
+  const lines = [];
+  items.sort((a, b) => a.p - b.p || a.y - b.y || a.x0 - b.x0).forEach(it => { const L = lines[lines.length - 1];
+    if (L && L.p === it.p && Math.abs(L.y - it.y) <= Math.max(2, it.h * 0.45)) L.items.push(it); else lines.push({ p: it.p, y: it.y, items: [it] }); });
+  lines.forEach(L => L.items.sort((a, b) => a.x0 - b.x0));
+  const cellsOf = L => { const out = []; L.items.forEach(it => { const c = out[out.length - 1];
+    if (c && it.x0 - c.x1 < Math.max(3, it.h * 0.6)) { c.s += ' ' + it.s.trim(); c.x1 = it.x1; } else out.push({ s: it.s.trim(), x0: it.x0, x1: it.x1 }); }); return out; };
+  let best = null;
+  lines.forEach((L, i) => { const cells = cellsOf(L), ix = tdsImpHead(cells.map(c => c.s)); if (ix.name >= 0 && ix.amount >= 0 && cells.length >= 3 && (!best || ix.score > best.ix.score)) best = { i, cells, ix }; });
+  if (!best) throw new Error('Could not find the table header in the PDF (needs a name / vendor column and an amount column)');
+  const H = best.cells, edge = H.map((c, j) => j ? (H[j - 1].x1 + c.x0) / 2 : -1e9);
+  const colOf = it => { const cx = (it.x0 + it.x1) / 2; let j = 0; for (let k = 0; k < H.length; k++) if (cx >= edge[k]) j = k; return j; };
+  const rows = [H.map(c => c.s)], nameCol = best.ix.name, amtCol = best.ix.amount;
+  const repeatHead = L => cellsOf(L).map(c => lc(c.s)).join('|') === H.map(c => lc(c.s)).join('|');
+  lines.slice(best.i + 1).forEach(L => {
+    if (repeatHead(L)) return;                                            // header repeated on the next page
+    const r = H.map(() => ''); L.items.forEach(it => { const j = colOf(it); r[j] = (r[j] ? r[j] + ' ' : '') + it.s.trim(); });
+    const prev = rows.length > 1 ? rows[rows.length - 1] : null;
+    if (prev && !r[nameCol] && !num(r[amtCol])) {                         // wrapped line: join text to the row above (stray number pieces dropped)
+      r.forEach((v, j) => { if (v && !/^[\d.,\s-]+$/.test(v)) prev[j] = (prev[j] ? prev[j] + ' ' : '') + v; }); return; }
+    if (r.filter(Boolean).length >= 2) rows.push(r);
+  });
+  return [{ name: 'PDF', rows }];
+}
+// v159: no section column (e.g. "TDS percentage" only) — take the section from the rate and the nature of work; flagged for checking
+function tdsGuessSec(rate, type, text) {
+  const t = lc(text || ''), r = +rate;
+  if (!(r > 0)) return '';
+  if (/rent|lease|hire/.test(t)) return /machin|plant|equip|vehicle|car hire/.test(t) ? '194I-PM' : r <= 2 ? '194I-PM' : '194I-LB';
+  if (/commission|brokerage/.test(t)) return '194H';
+  if (/interest/.test(t)) return '194A';
+  if (Math.abs(r - 0.1) < 0.01) return '194Q';
+  if (Math.abs(r - 1) < 0.01) return '194C';
+  if (Math.abs(r - 2) < 0.01) return type === 'IND' || /technical|call centre|fts/.test(t) ? '194J-T' : '194C';   // 194C is 1% for individuals
+  if (Math.abs(r - 10) < 0.01) return '194J-P';
+  return '';
+}
 async function tdsImport(file) {
-  const sheets = await readSheets(file);
+  const sheets = /\.pdf$/i.test(file.name || '') || /pdf$/i.test(file.type || '') ? await tdsPdfSheets(file) : await readSheets(file);
   let best = null;
   sheets.forEach(sh => sh.rows.slice(0, 40).forEach((r, hi) => { const ix = tdsImpHead(r); if (ix.name >= 0 && ix.amount >= 0 && (!best || ix.score > best.ix.score)) best = { sh, hi, ix }; }));
   if (!best) return { ok: [], bad: ['no header row with a deductee / vendor name and an amount column'], sheet: '' };
@@ -13609,7 +13674,14 @@ async function tdsImport(file) {
     if (ix.rate >= 0 && get('rate') !== '' && tdsv === '') row.rate = num(get('rate'));
     if (!row.dtype) row.dtype = panType(row.pan) || (sec === '194C' && /D?\(A\)\W*$/i.test(raw) ? 'IND' : sec === '194C' && /D?\(B\)\W*$/i.test(raw) ? 'OTH' : '');
     if (!['', 'A', 'B', 'C', 'T', 'Y'].includes(row.reason)) row.reason = '';
-    if (!sec) bad.push(`Row ${hi + j + 2}: section "${raw}" not understood`);
+    const desc = [get('desc'), ix.desc2 !== ix.desc ? get('desc2') : ''].map(x => String(x).trim()).filter(Boolean).join(' · ');
+    if (desc && !row.remarks) row.remarks = desc;
+    if (!sec && !raw) {                                                   // no section in the file → from the rate
+      const rr = ix.rate >= 0 && get('rate') !== '' ? num(get('rate')) : amount && tdsv !== '' ? Math.round(tdsv / amount * 1000) / 10 : 0;
+      const g = tdsGuessSec(rr, row.dtype, desc + ' ' + nm);
+      if (g) { row.sec = g; row.remarks = `Section guessed from the ${rr}% rate — check${desc ? ' · ' + desc : ''}`; }
+      else bad.push(`Row ${hi + j + 2}: no section, and the rate ${rr || '?'}% does not point to one`);
+    } else if (!sec) bad.push(`Row ${hi + j + 2}: section "${raw}" not understood`);
     ok.push(row);
   });
   return { ok, bad, sheet: sh.name };
@@ -13818,7 +13890,7 @@ function tdsYear(body, ctx) {
       ${secTot.map(x => `<tr><td><b>${esc(x.s.o)}</b></td><td><b>${esc(x.s.n)}</b></td><td class="small">${esc(x.s.name)}</td><td class="r">${inr(x.amt)}</td><td class="r">${inr(x.tds)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No entries this year.</p>'}</div>`;
   body.onclick = e => { const b = e.target.closest('[data-m]'); if (b) { tdsMonth = b.dataset.m; tdsQ = tdsQOf(tdsMonth); tdsTab = 'ded'; tdsDraft = null; route(); } };
 }
-const TDSW = { tdsImpHead, tdsPayCode, tdsPayLine, TDS_SEC, TDS_BY, tdsRate, tdsCalcRows, tdsInterest, parseTdsSec, panType, tdsRetDue, tdsCertDue, tdsQMonths, tdsFyMonths, tdsFormName, tdsCertName, tdsQOf, tdsFyOf };
+const TDSW = { tdsGuessSec, tdsImport, tdsImpHead, tdsPayCode, tdsPayLine, TDS_SEC, TDS_BY, tdsRate, tdsCalcRows, tdsInterest, parseTdsSec, panType, tdsRetDue, tdsCertDue, tdsQMonths, tdsFyMonths, tdsFormName, tdsCertName, tdsQOf, tdsFyOf };
 
 /* =====================================================================
    BANK STATEMENT CONVERTER (Session 5, v22)  #/bank
