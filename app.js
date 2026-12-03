@@ -13167,6 +13167,8 @@ function tdsCalcRows(rows) {
     const auto = zero ? 0 : rate == null ? null : Math.round(base * rate / 100);
     const manTds = r.tds_man !== '' && r.tds_man != null;
     const tds = manTds ? Math.round(num(r.tds_man)) : auto;
+    // v158 rate check: the TDS typed / taken from the client's data against the section's rate
+    if (manTds && auto != null && !zero && r.reason !== 'A' && Math.abs(tds - auto) > 1 && amt > 0) warn.push(`TDS ${inr(tds)} is ${+(tds / amt * 100).toFixed(2)}% — ${rate}% gives ${inr(auto)}${tds < auto ? ' (lower-deduction certificate? reason A)' : ''}`);
     if (tds == null && amt > 0 && s) err.push(s.k === '192' ? 'type the TDS (as per slab)' : 'type the rate / TDS');
     if (r.reason === 'A' && !r.cert) err.push('lower-deduction certificate no. missing');
     if (manualRate && std != null && rate < std && r.reason !== 'A' && !zero) warn.push(`rate below ${std}% – reason A?`);
@@ -13184,7 +13186,7 @@ function tdsCalcRows(rows) {
     const ded = r.ded_on || r.paid_on;
     const lateM = r.ded_on && r.paid_on && r.ded_on > r.paid_on ? monthsSpan(r.paid_on, r.ded_on) : 0;
     if (lateM) warn.push(`deducted late – interest 1% × ${lateM} month${lateM > 1 ? 's' : ''}`);
-    out.set(r, { s, type, rate, std, tds: tds || 0, base, before, ded, lateM, err, warn, ok: !err.length, reason: !pan && s && s.r != null && !r.reason ? 'C' : r.reason || '' });
+    out.set(r, { s, type, rate, std, tds: tds || 0, auto, base, before, ded, lateM, err, warn, ok: !err.length, reason: !pan && s && s.r != null && !r.reason ? 'C' : r.reason || '' });
   }
   return out;
 }
@@ -13204,7 +13206,14 @@ function parseTdsSec(v) {
   const s = String(v ?? '').trim(); if (!s) return '';
   if (TDS_BY[s]) return s;
   const u = s.toUpperCase().replace(/\s+/g, '').replace(/^SEC(TION)?/, '');
-  const plain = { '194J': '194J-P', '194I': '194I-LB', '194-I': '194I-LB', '194A': '194A' }[u]; if (plain) return plain;
+  const plain = { '194J': '194J-P', '194I': '194I-LB', '194-I': '194I-LB', '194A': '194A', '194JA': '194J-T', '194JB': '194J-P', '194J(A)': '194J-T', '194J(B)': '194J-P', '194I(A)': '194I-PM', '194I(B)': '194I-LB', '194-I(A)': '194I-PM', '194-I(B)': '194I-LB' }[u]; if (plain) return plain;
+  // v158: new-Act text as clients write it — "393(1) Sl6(i).D(a)", "393(1) [Sl. 2(ii).D(b)]", "393(1) Sl. 8(ii)"
+  if (/^39[2-4]/.test(u)) {
+    const nk = t => t.toUpperCase().replace(/[\s\[\].]/g, '').replace(/SL/g, '').replace(/D(?=\()/g, '');
+    const hit = t => (TDS_SEC.find(x => nk(x.n) === t) || {}).k;
+    const t = nk(u), k = hit(t) || hit(t.replace(/\([AB]\)$/, ''));
+    if (k) return k;
+  }
   const byOld = TDS_SEC.find(x => x.o.toUpperCase().replace(/[\s-]/g, '') === u.replace(/-/g, ''));
   if (byOld) return byOld.k;
   const byNew = TDS_SEC.find(x => x.n.toUpperCase().replace(/[\s.]/g, '').replace('SL', 'SL') === u.replace(/\./g, ''));
@@ -13217,7 +13226,7 @@ const TCS_LBL = { paid_on: 'Date of sale / receipt', name: 'Buyer (collectee) na
 const TDS_STATUS = ['Not started', 'Data pending', 'Prepared', 'Filed', 'Revised'];
 
 let tdsDedF = 'all';   // Deductions tab: which return form's rows to show
-let tdsClient = '', tdsMonth = prevMonth(), tdsTab = 'ded', tdsQ = 0, tdsForm = '26Q', tdsDraft = null, tdsDirty = false;
+let tdsClient = '', tdsMonth = prevMonth(), tdsTab = 'pay', tdsQ = 0, tdsForm = '26Q', tdsDraft = null, tdsDirty = false;
 const tdsClients = () => myClients().filter(c => (c.services || []).includes('TDS') || c.tan);
 window.addEventListener('beforeunload', e => { if (tdsDirty) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -13231,7 +13240,7 @@ VIEWS.tds = async v => {
   v.innerHTML = `<div class="page-head"><h2>TDS working</h2><span class="spacer"></span>
       <select id="tdsC" aria-label="Client"><option value="">All TDS clients (overview)</option>${opts(list, tdsClient, c => c.name + (c.tan ? ' · ' + c.tan : ''), c => c.id)}</select>
       <label class="small muted" for="tdsM">Month</label><input type="month" id="tdsM" value="${esc(tdsMonth)}"></div>
-    ${tdsClient ? `<div class="toolbar"><div class="seg">${[['ded', 'Deductions'], ['chl', 'Challans'], ['ret', 'Quarterly return'], ['cert', 'Form 16 / 16A'], ['fy', 'Year view']].map(([k, l]) => `<button data-tt="${k}" class="${tdsTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${tdsClient ? `<div class="toolbar"><div class="seg">${[['pay', 'Payment working'], ['ded', 'Deductions (return data)'], ['chl', 'Challans'], ['ret', 'Quarterly return'], ['cert', 'Form 16 / 16A'], ['fy', 'Year view']].map(([k, l]) => `<button data-tt="${k}" class="${tdsTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <span class="muted small">${esc(tdsFyKey(fy0) === '2026-27' || fy0 >= 2026 ? `FY ${tdsFyKey(fy0)} – Income-tax Act 2025 (new section shown first, old in brackets)` : `FY ${tdsFyKey(fy0)} – Income-tax Act 1961 (old section shown first)`)}</span>
       <span class="spacer"></span><button class="btn sm ghost" id="tdsSecs">Section list (old → new)</button></div>` : '<div class="toolbar"><span class="spacer"></span><button class="btn sm ghost" id="tdsSecs">Section list (old → new)</button></div>'}
     <div id="tdsBody"><div class="loading">Loading…</div></div>`;
@@ -13250,7 +13259,7 @@ VIEWS.tds = async v => {
   const ctx = { c, fy0, fyk, all: E.data || [], challans: C.data || [], returns: R.data || [] };
   if (tdsDraft && tdsDraft.client === c.id && tdsDraft.month === tdsMonth) ctx.grid = tdsDraft.rows;
   else ctx.grid = ctx.all.filter(r => r.month.slice(0, 7) === tdsMonth).map(r => ({ ...r, rate: r.rate ?? '', tds_man: r.tds_man ?? '' }));
-  ({ ded: tdsDeductions, chl: tdsChallans, ret: tdsReturn, cert: tdsCerts, fy: tdsYear }[tdsTab] || tdsDeductions)(body, ctx);
+  ({ pay: tdsPayment, ded: tdsDeductions, chl: tdsChallans, ret: tdsReturn, cert: tdsCerts, fy: tdsYear }[tdsTab] || tdsDeductions)(body, ctx);
 };
 // all FY rows with this month's grid in place of the saved month (so thresholds see unsaved edits)
 const tdsYearRows = ctx => [...ctx.all.filter(r => r.month.slice(0, 7) !== tdsMonth), ...ctx.grid.filter(r => r.name || r.amount || r.sec)];
@@ -13299,7 +13308,110 @@ async function tdsOverview(body, list, fy0) {
       <td class="small">${r.r24 ? esc(r.r24.status) : '<span class="muted">—</span>'}</td>
       ${prevQ ? `<td class="small">${r.prv && r.prv.status === 'Filed' ? (Object.keys(r.prv.certs || {}).length ? Object.keys(r.prv.certs).length + ' issued' : 'Not issued') : '<span class="muted">—</span>'}</td>` : ''}
       <td><button class="btn sm" data-open="${r.c.id}">Open</button></td></tr>`).join('')}</tbody></table></div>`;
-  body.onclick = e => { const b = e.target.closest('[data-open]'); if (b) { tdsClient = b.dataset.open; tdsTab = 'ded'; route(); } };
+  body.onclick = e => { const b = e.target.closest('[data-open]'); if (b) { tdsClient = b.dataset.open; tdsTab = 'pay'; route(); } };
+}
+
+/* ---------- 0. payment working (v158): client's data → section / payment-code wise TDS + interest to pay ---------- */
+// 194C is paid under two codes: 1023 individual / HUF (1%), 1024 others (2%) — the client's working shows them as D(a) / D(b)
+const tdsPayCode = (s, type) => !s ? '' : s.k === '194C' ? (type === 'IND' ? '1023' : '1024') : String(s.code || '').replace(/\s.*$/, '');
+const tdsPayLine = (s, type, fy0) => {
+  const sub = s.k === '194C' ? (type === 'IND' ? ' D(a) · Individual / HUF' : ' D(b) · Others') : '';
+  return { key: s.k + (s.k === '194C' ? '|' + (type === 'IND' ? 'IND' : 'OTH') : ''), label: (tdsNewAct(fy0) ? `${s.n}${sub} [old ${s.o}]` : `${s.o}${sub} [new ${s.n}]`), code: tdsPayCode(s, type) };
+};
+let tdsPayOn = '';   // "paying on" date for the interest (blank = due date, or today once it is past)
+function tdsPayData(ctx, payOn) {
+  const ym = tdsMonth, cl = tdsCalcRows(tdsYearRows(ctx)), ent = tdsMonthOf(ctx, ym), m = new Map();
+  ent.forEach(r => { const x = cl.get(r); if (!x || !x.s) return;
+    const L = tdsPayLine(x.s, x.type, ctx.fy0), g = m.get(L.key) || { ...L, s: x.s, rows: [], amt: 0, tds: 0 };
+    g.rows.push(r); g.amt += num(r.amount); g.tds += x.tds; m.set(L.key, g); });
+  const lines = [...m.values()].sort((a, b) => TDS_SEC.indexOf(a.s) - TDS_SEC.indexOf(b.s) || a.key.localeCompare(b.key));
+  lines.forEach(g => { g.it = tdsInterest(g.rows, cl, ym, payOn); g.total = g.tds + g.it.total; });
+  return { cl, ent, lines, tds: lines.reduce((a, g) => a + g.tds, 0), intr: lines.reduce((a, g) => a + g.it.total, 0) };
+}
+function tdsPayment(body, ctx) {
+  const { c, fy0 } = ctx, ym = tdsMonth, due = tdsPayDue(ym), rows = ctx.grid;
+  const payOn = () => tdsPayOn || (today() > due ? today() : due);
+  const keep = () => { tdsDraft = { client: c.id, month: ym, rows }; };
+  const pct = (a, b) => b ? +(a / b * 100).toFixed(2) + '%' : '—';
+  const draw = () => {
+    const P = tdsPayData(ctx, payOn()), cl = P.cl;
+    const paid = ctx.challans.filter(x => x.month.slice(0, 7) === ym && x.paid_on).reduce((a, x) => a + num(x.tds) + num(x.intr), 0);
+    const rw = x => x.warn.filter(w => /^TDS |no PAN|rate below|deducted late/.test(w));   // rate / PAN notes only (threshold notes stay on Deductions)
+    const flag = P.ent.filter(r => { const x = cl.get(r); return x && (!x.ok || rw(x).length); });
+    const nErr = P.ent.filter(r => cl.get(r) && !cl.get(r).ok).length;
+    body.innerHTML = `<div class="bento-stats card stats4" style="margin-bottom:14px">
+        <div class="mini blue"><span>TDS to pay</span><b class="tp-amt">${inr(P.tds)}</b></div>
+        <div class="mini ${P.intr ? 'red' : ''}"><span>Interest${P.intr ? ' (paying ' + fmtDate(payOn()).slice(0, 6) + ')' : ''}</span><b class="tp-amt">${inr(P.intr)}</b></div>
+        <div class="mini green"><span>Total net payable</span><b class="tp-amt">${inr(P.tds + P.intr)}</b></div>
+        <div class="mini amber"><span>Due date${paid ? ' · paid ' + inr(paid) : ''}</span><b class="tp-amt">${fmtDate(due)}</b></div></div>
+      <div class="card"><h3 style="margin-top:0">1. Client's TDS data for ${esc(monthLabel(ym))}</h3>
+        <p class="muted small" style="margin-top:0">Load the file the client sends (their TDS ledger / working: section, bill or transaction no., date, vendor, PAN, total, TDS, rate). Any layout with a vendor / deductee column and an amount column is read; old (194C) or new (393(1) Sl. 6(i) D(a)) sections both work. The client's TDS is kept and checked against the section rate. The rows also become this month's <b>Deductions</b>, so the quarterly return uses the same data.</p>
+        <div class="g1-bar"><span class="${tdsDirty ? 'late' : 'muted'} small">${tdsDirty ? '● Unsaved — Save to keep these rows' : P.ent.length ? P.ent.length + ' entries saved for the month' : 'No entries yet'}</span><span class="spacer"></span>
+          <label class="btn sm primary">Load client data (Excel / CSV)<input type="file" id="tpyImp" accept=".xlsx,.xls,.csv" hidden></label>
+          <button class="btn sm" id="tpyDed">Open in Deductions</button>${tdsDirty ? '<button class="btn primary" id="tpySave">Save</button>' : ''}</div></div>
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">2. Payment working — section / payment code wise</h3>
+        <div class="toolbar"><label class="small muted" for="tpyOn">Paying on</label><input type="date" id="tpyOn" value="${esc(payOn())}">
+          <span class="muted small">Due ${fmtDate(due)}. Interest: 1.5% a month from the date of deduction if paid after the due date, plus 1% a month for late deduction (part of a month = full month).</span></div>
+        ${P.lines.length ? `<div class="table-wrap"><table><thead><tr><th>Old sec</th><th>New sec</th><th>Nature</th><th>Payment code</th><th class="r">Entries</th><th class="r">Amount</th><th class="r">TDS</th><th class="r">Interest</th><th class="r">Total</th></tr></thead><tbody>
+          ${P.lines.map(g => `<tr><td><b>${esc(g.s.o)}</b></td><td class="wrap"><b>${esc(g.s.n)}${g.s.k === '194C' ? (g.key.endsWith('IND') ? ' D(a)' : ' D(b)') : ''}</b></td><td class="small wrap">${esc(g.s.name)}${g.s.k === '194C' ? `<div class="muted">${g.key.endsWith('IND') ? 'Individual / HUF' : 'Company / firm / others'}</div>` : ''}</td>
+            <td>${g.code ? `<b>${esc(g.code)}</b>` : '<span class="muted small">check on challan</span>'}</td><td class="r">${g.rows.length}</td><td class="r">${inr(g.amt)}</td><td class="r"><b>${inr(g.tds)}</b></td>
+            <td class="r">${g.it.total ? inr(g.it.total) : '—'}</td><td class="r"><b>${inr(g.total)}</b></td></tr>`).join('')}
+          <tr><td colspan="5"><b>Total net payable</b></td><td class="r"><b>${inr(P.lines.reduce((a, g) => a + g.amt, 0))}</b></td><td class="r"><b>${inr(P.tds)}</b></td><td class="r"><b>${inr(P.intr)}</b></td><td class="r"><b>${inr(P.tds + P.intr)}</b></td></tr></tbody></table></div>
+          <p class="muted small">One challan per payment code. ${nErr ? `<span class="late">${nErr} row${nErr > 1 ? 's have' : ' has'} errors — they are left out of the totals until fixed.</span>` : ''}</p>` : '<p class="muted">No TDS for the month yet — load the client’s data above.</p>'}
+        <div class="toolbar" style="margin-top:8px"><button class="btn sm" id="tpyXl" ${P.lines.length ? '' : 'disabled'}>Download payment working (Excel)</button>
+          <button class="btn sm" id="tpyChl">Record challans →</button><button class="btn sm" id="tpyTp">Send TDS payment intimation to client →</button></div></div>
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">3. Rate check — ${flag.length ? `${flag.length} row${flag.length > 1 ? 's' : ''} to look at` : 'all rows OK'}</h3>
+        <p class="muted small" style="margin-top:0">TDS ÷ total against the section rate for the deductee type (4th letter of the PAN: P / H individual, C company, F firm…). Lower rate with a certificate → set reason A and the certificate no. in Deductions.</p>
+        ${flag.length ? `<div class="table-wrap"><table><thead><tr><th>Vendor</th><th>Bill / txn</th><th>PAN</th><th>Section</th><th class="r">Total</th><th class="r">TDS</th><th class="r">TDS %</th><th class="r">At section rate</th><th>Check</th></tr></thead><tbody>
+          ${flag.map(r => { const x = cl.get(r), mine = x.auto == null ? null : x.auto; return `<tr class="${x.ok ? '' : 'overdue'}"><td class="wrap">${esc(r.name || '')}</td><td class="small">${esc(r.bill || '')}</td><td class="small">${esc(r.pan || '—')}${r.pan ? ` <span class="muted">(${esc(String(r.pan)[3] || '')})</span>` : ''}</td>
+            <td class="small">${esc(tdsSecShort(x.s, fy0))}</td><td class="r">${inr(r.amount)}</td><td class="r">${inr(x.tds)}</td><td class="r">${pct(x.tds, num(r.amount))}</td><td class="r">${mine == null ? '—' : inr(mine) + ` <span class="muted small">@${x.rate}%</span>`}</td>
+            <td class="small wrap ${x.ok ? '' : 'late'}" style="min-width:220px">${esc((x.ok ? rw(x) : x.err).join('; '))}</td></tr>`; }).join('')}</tbody></table></div>` : ''}</div>`;
+  };
+  body.onchange = async e => {
+    if (e.target.id === 'tpyOn') { tdsPayOn = e.target.value; draw(); return; }
+    if (e.target.id !== 'tpyImp' || !e.target.files[0]) return;
+    try {
+      const got = await tdsImport(e.target.files[0]);
+      if (!got.ok.length) { toast('No rows found in the file' + (got.bad.length ? ' — ' + got.bad[0] : ''), true); return; }
+      const out = got.ok.filter(r => r.paid_on && r.paid_on.slice(0, 7) !== ym);
+      const sig = r => [lc(r.name), lc(r.bill), Math.round(num(r.amount))].join('|');
+      const have = new Set(rows.filter(r => r.name || r.amount).map(sig));
+      const add = got.ok.filter(r => !out.includes(r) && !have.has(sig(r)));
+      const filled = rows.filter(r => r.name || r.amount || r.sec); rows.length = 0; rows.push(...filled, ...add);
+      tdsDirty = add.length > 0 || tdsDirty; keep(); draw();
+      const dup = got.ok.length - out.length - add.length;
+      toast(`${add.length} row${add.length === 1 ? '' : 's'} read from "${got.sheet}"${dup ? ` · ${dup} already there` : ''}${out.length ? ` · ${out.length} dated outside ${monthLabel(ym)} left out` : ''}${got.bad.length ? ` · ${got.bad.length} section${got.bad.length > 1 ? 's' : ''} not understood (fix in Deductions)` : ''} — check and Save`, !!got.bad.length);
+    } catch (err) { toast(friendly(err), true); }
+    e.target.value = '';
+  };
+  body.onclick = async e => {
+    const id = e.target.id;
+    if (id === 'tpyDed') { tdsTab = 'ded'; route(); }
+    if (id === 'tpyChl') { tdsTab = 'chl'; route(); }
+    if (id === 'tpyTp') { if (tdsDirty) { toast('Save the entries first', true); return; } tpTab = 'TDS'; tpMonth = ym; location.hash = '#/taxpay'; }
+    if (id === 'tpyXl') tdsPayExcel(ctx, tdsPayData(ctx, payOn()), payOn());
+    if (id === 'tpySave') {
+      e.target.disabled = true;
+      try { await tdsSaveMonth(ctx, rows, tdsCalcRows(tdsYearRows(ctx))); tdsDirty = false; tdsDraft = null; toast('TDS entries saved'); route(); }
+      catch (err) { toast(friendly(err), true); e.target.disabled = false; }
+    }
+  };
+  draw();
+}
+async function tdsPayExcel(ctx, P, payOn) {
+  const X = await loadXlsxFull(), wb = X.utils.book_new(), ym = tdsMonth, cl = P.cl;
+  const sum = [['TDS PAYMENT WORKING'], ['Client', ctx.c.name], ['TAN', ctx.c.tan || ''], ['Month', monthLabel(ym)], ['Due date', fmtDate(tdsPayDue(ym))], ['Paying on', fmtDate(payOn)], [],
+    ['Old sec', 'New sec', 'Nature', 'Payment code', 'Entries', 'Amount', 'TDS', 'Interest', 'Total'],
+    ...P.lines.map(g => [g.s.o, g.s.n + (g.s.k === '194C' ? (g.key.endsWith('IND') ? ' D(a)' : ' D(b)') : ''), g.s.name + (g.s.k === '194C' ? (g.key.endsWith('IND') ? ' – Individual / HUF' : ' – others') : ''), g.code, g.rows.length, g.amt, g.tds, g.it.total, g.total]),
+    ['Total net payable', '', '', '', P.lines.reduce((a, g) => a + g.rows.length, 0), P.lines.reduce((a, g) => a + g.amt, 0), P.tds, P.intr, P.tds + P.intr]];
+  const ws1 = X.utils.aoa_to_sheet(sum); ws1['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 44 }, { wch: 13 }, { wch: 8 }, { wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 12 }];
+  X.utils.book_append_sheet(wb, ws1, 'Summary');
+  const det = P.ent.filter(r => cl.get(r)).map(r => { const x = cl.get(r), s = x.s, L = s ? tdsPayLine(s, x.type, ctx.fy0) : { code: '' }, a = num(r.amount);
+    return [s ? s.n : '', s ? s.o : '', r.bill || '', r.paid_on || '', r.name || '', r.pan || '', String(r.pan || '')[3] || '', (TDS_TYPES.find(t => t[0] === x.type) || [, ''])[1], a, a - x.tds, x.tds, a ? +(x.tds / a * 100).toFixed(3) : '', x.rate ?? '', x.auto ?? '', x.auto == null ? '' : x.tds - x.auto, L.code, tdsInterest([r], cl, ym, payOn).total, x.ok ? x.warn.join('; ') || 'OK' : x.err.join('; ')]; });
+  const ws2 = X.utils.aoa_to_sheet([['New Sec', 'Old Sec', 'Transaction#', 'Date', 'Vendor', '(PAN)', 'PAN 4th letter', 'Type', 'Total', 'Total After TDS Deduction', 'TDS', 'TDS % of total', 'Rate as per section %', 'TDS at section rate', 'Difference', 'Payment code', 'Interest', 'Check'], ...det]);
+  ws2['!cols'] = [22, 9, 18, 11, 34, 12, 6, 16, 12, 12, 10, 8, 8, 10, 10, 8, 9, 50].map(w => ({ wch: w }));
+  X.utils.book_append_sheet(wb, ws2, 'TDS Workings');
+  X.writeFile(wb, `TDS-payment-${slug(ctx.c.name)}-${ym}.xlsx`);
 }
 
 /* ---------- 1. deductions grid (one month) ---------- */
@@ -13449,29 +13561,58 @@ async function tdsTemplate() {
   X.utils.book_append_sheet(wb, help, 'Help');
   X.writeFile(wb, 'tds-entries-template.xlsx');
 }
+// v158: reads our template AND the client's own TDS data (e.g. "New Sec · Transaction# · Date · Vendor · (PAN) · Total · Total After TDS Deduction · TDS · Rate")
+const TDS_IMP = {
+  name: [/deductee|vendor|supplier|party|payee|^name|name of/],
+  sec: [/^new sec|new section/, /section|^sec\b|^sec$|nature/],
+  pan: [/(^|[^a-z])pan([^a-z]|$)/],
+  dtype: [/^type|deductee type/],
+  amount: [/^amount$|amount paid|amount credited|gross|^total$|total amount|bill amount|invoice (value|amount)|taxable/],
+  net: [/after tds|net (amount|payable)|^net$/],
+  tds_man: [/^tds$|^tds amount|tds deducted|^tds \(/, /^tds(?!.*(rate|check|sec|date))/],
+  rate: [/^rate|tds rate$|rate ?%|rate\(%\)/],
+  reason: [/reason/], ded_on: [/deducted on|deduction date/], cert: [/cert/], remarks: [/remark|narration/],
+  bill: [/transaction|txn|bill|voucher|invoice no|inv no|ref|doc(ument)? no/],
+  paid_on: [/^date|bill date|invoice date|paid|credit|posting/],
+};
+function tdsImpHead(row) {   // column index per field for one header row (-1 = not there)
+  const H = row.map(x => lc(String(x)).trim()), used = new Set(), ix = {};
+  const skip = { amount: /after|net|tds/, paid_on: /deducted|deduction/, rate: /check/, sec: /payment|code/ };
+  for (const [k, res] of Object.entries(TDS_IMP)) {
+    ix[k] = -1;
+    for (const re of res) { const j = H.findIndex((h, n) => h && !used.has(n) && re.test(h) && !(skip[k] && skip[k].test(h))); if (j >= 0) { ix[k] = j; used.add(j); break; } }
+  }
+  ix.score = ['name', 'sec', 'pan', 'amount', 'tds_man'].filter(k => ix[k] >= 0).length;
+  return ix;
+}
 async function tdsImport(file) {
   const sheets = await readSheets(file);
-  const sh = sheets.find(s => s.rows.some(r => r.some(x => /deductee/i.test(String(x))))) || sheets[0];
-  const hi = sh.rows.findIndex(r => r.some(x => /deductee|section/i.test(String(x))));
-  const H = (sh.rows[hi] || []).map(x => lc(String(x)));
-  const col = re => H.findIndex(h => re.test(h));
-  const ix = { paid_on: col(/^date|paid|credit/), name: col(/deductee|name|party/), pan: col(/^pan/), dtype: col(/type/), sec: col(/section|sec/), amount: col(/^amount|amount paid|gross/),
-    reason: col(/reason/), rate: col(/rate/), tds_man: col(/^tds/), ded_on: col(/deducted on/), cert: col(/cert/), bill: col(/bill|voucher|invoice/), remarks: col(/remark/) };
-  const ok = [], bad = [];
+  let best = null;
+  sheets.forEach(sh => sh.rows.slice(0, 40).forEach((r, hi) => { const ix = tdsImpHead(r); if (ix.name >= 0 && ix.amount >= 0 && (!best || ix.score > best.ix.score)) best = { sh, hi, ix }; }));
+  if (!best) return { ok: [], bad: ['no header row with a deductee / vendor name and an amount column'], sheet: '' };
+  const { sh, hi, ix } = best, ok = [], bad = [];
   sh.rows.slice(hi + 1).forEach((r, j) => {
     const get = k => ix[k] >= 0 ? r[ix[k]] : '';
-    if (!String(get('name')).trim() && !num(get('amount'))) return;
+    const nm = String(get('name')).trim();
+    if (!nm && !num(get('amount'))) return;
+    if (/^(grand )?total|^sub ?total/i.test(nm) || /^(grand )?total/i.test(String(get('sec')).trim())) return;   // total rows
     const xd = v => { if (v === '' || v == null) return ''; if (typeof v === 'number' && v > 20000) return new Date(Math.round((v - 25569) * 864e5)).toISOString().slice(0, 10); return anyDate(v) || ''; };
-    const sec = parseTdsSec(get('sec')), tp = lc(String(get('dtype')));
-    const row = { paid_on: xd(get('paid_on')), name: String(get('name')).trim(), pan: String(get('pan')).toUpperCase().trim(), dtype: /comp/.test(tp) ? 'CO' : /ind|huf/.test(tp) ? 'IND' : tp ? 'OTH' : '', sec,
-      amount: num(get('amount')), reason: String(get('reason')).trim().toUpperCase().slice(0, 1), rate: get('rate') === '' ? '' : num(get('rate')), tds_man: get('tds_man') === '' ? '' : num(get('tds_man')),
+    const raw = String(get('sec')).trim(), sec = parseTdsSec(raw), tp = lc(String(get('dtype')));
+    let pan = String(get('pan')).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!pan) { const m = nm.toUpperCase().match(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/); if (m) pan = m[0]; }   // "AWFIS … (AANCA1175G)"
+    let amount = num(get('amount')), tdsv = get('tds_man') === '' ? '' : num(get('tds_man'));
+    if (!amount && ix.net >= 0 && tdsv !== '') amount = num(get('net')) + tdsv;   // only net + TDS given
+    const row = { paid_on: xd(get('paid_on')), name: nm.replace(/\s*\([A-Z]{5}[0-9]{4}[A-Z]\)\s*$/i, ''), pan, dtype: /comp/.test(tp) ? 'CO' : /ind|huf/.test(tp) ? 'IND' : /firm|llp|other/.test(tp) ? 'OTH' : '', sec,
+      amount, reason: String(get('reason')).trim().toUpperCase().slice(0, 1), rate: '', tds_man: tdsv,
       ded_on: xd(get('ded_on')), cert: String(get('cert')).trim(), bill: String(get('bill')).trim(), remarks: String(get('remarks')).trim() };
-    if (!row.dtype) row.dtype = panType(row.pan);
+    // a rate column with a TDS column = the client's figures: keep their TDS, the tracker checks it against the section rate (Check column)
+    if (ix.rate >= 0 && get('rate') !== '' && tdsv === '') row.rate = num(get('rate'));
+    if (!row.dtype) row.dtype = panType(row.pan) || (sec === '194C' && /D?\(A\)\W*$/i.test(raw) ? 'IND' : sec === '194C' && /D?\(B\)\W*$/i.test(raw) ? 'OTH' : '');
     if (!['', 'A', 'B', 'C', 'T', 'Y'].includes(row.reason)) row.reason = '';
-    if (!sec) bad.push(`Row ${hi + j + 2}: section "${get('sec')}" not understood`);
+    if (!sec) bad.push(`Row ${hi + j + 2}: section "${raw}" not understood`);
     ok.push(row);
   });
-  return { ok, bad };
+  return { ok, bad, sheet: sh.name };
 }
 async function tdsMonthExcel(ctx, rows, cl) {
   const X = await loadXlsxFull(), wb = X.utils.book_new(), fy0 = ctx.fy0;
@@ -13503,7 +13644,7 @@ function tdsChallans(body, ctx) {
         <div class="mini amber"><span>Due date</span><b class="tp-amt">${fmtDate(due)}</b></div></div>
       <p class="muted small" style="margin:-4px 2px 10px">One challan per section (nature of payment). Interest is worked out on each entry: 1% a month for late deduction and 1.5% a month for late deposit (part of a month = full month) — old sec 201(1A). ${tdsNewAct(fy0) ? 'Use the payment code on the e-Pay Tax challan (2025 Act).' : ''}</p>
       ${data.length ? `<div class="table-wrap"><table class="tp-t"><thead><tr><th>Section</th><th class="r">TDS as per working</th><th class="r">Interest (worked out)</th><th class="r">TDS paid</th><th class="r">Interest paid</th><th class="r">Late fee / others</th><th>Paid on</th><th>BSR code</th><th>Challan no.</th><th>Status</th><th></th></tr></thead><tbody>
-        ${data.map((d, i) => `<tr data-i="${i}" class="${/Overdue|Short/.test(d.st) ? 'overdue' : ''}"><td class="wrap"><b>${esc(tdsSecShort(d.s, fy0))}</b><div class="muted small">${esc(d.s.name)}${d.s.code ? ' · code ' + esc(d.s.code) : ''}</div></td>
+        ${data.map((d, i) => `<tr data-i="${i}" class="${/Overdue|Short/.test(d.st) ? 'overdue' : ''}"><td class="wrap"><b>${esc(tdsSecShort(d.s, fy0))}</b><div class="muted small">${esc(d.s.name)}${d.k === '194C' ? ' · pay as ' + ['IND', 'OTH'].map(t => { const v = rowsOf('194C').filter(r => cl.get(r) && (cl.get(r).type === 'IND') === (t === 'IND')).reduce((a, r) => a + cl.get(r).tds, 0); return v ? `${t === 'IND' ? '1023' : '1024'} ${inr(v)}` : ''; }).filter(Boolean).join(' + ') : d.s.code ? ' · code ' + esc(d.s.code) : ''}</div></td>
           <td class="r"><b>${inr(d.work)}</b></td><td class="r small">${d.it.total ? inr(d.it.total) + `<div class="muted">${d.it.i1 ? 'deduction ' + inr(d.it.i1) : ''}${d.it.i1 && d.it.i2 ? ' + ' : ''}${d.it.i2 ? 'deposit ' + inr(d.it.i2) : ''}</div>` : '—'}</td>
           <td class="r"><input class="tp-in" type="number" min="0" data-f="tds" value="${esc(d.x.tds ?? (d.x.id ? '' : d.work))}"></td><td class="r"><input class="tp-in" type="number" min="0" data-f="intr" value="${esc(d.x.intr ?? (d.it.total || ''))}"></td>
           <td class="r"><input class="tp-in" type="number" min="0" data-f="fee" value="${esc(d.x.fee ?? '')}"></td><td><input type="date" data-f="paid_on" value="${esc(d.x.paid_on || '')}"></td>
@@ -13677,7 +13818,7 @@ function tdsYear(body, ctx) {
       ${secTot.map(x => `<tr><td><b>${esc(x.s.o)}</b></td><td><b>${esc(x.s.n)}</b></td><td class="small">${esc(x.s.name)}</td><td class="r">${inr(x.amt)}</td><td class="r">${inr(x.tds)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No entries this year.</p>'}</div>`;
   body.onclick = e => { const b = e.target.closest('[data-m]'); if (b) { tdsMonth = b.dataset.m; tdsQ = tdsQOf(tdsMonth); tdsTab = 'ded'; tdsDraft = null; route(); } };
 }
-const TDSW = { TDS_SEC, TDS_BY, tdsRate, tdsCalcRows, tdsInterest, parseTdsSec, panType, tdsRetDue, tdsCertDue, tdsQMonths, tdsFyMonths, tdsFormName, tdsCertName, tdsQOf, tdsFyOf };
+const TDSW = { tdsImpHead, tdsPayCode, tdsPayLine, TDS_SEC, TDS_BY, tdsRate, tdsCalcRows, tdsInterest, parseTdsSec, panType, tdsRetDue, tdsCertDue, tdsQMonths, tdsFyMonths, tdsFormName, tdsCertName, tdsQOf, tdsFyOf };
 
 /* =====================================================================
    BANK STATEMENT CONVERTER (Session 5, v22)  #/bank
@@ -14593,7 +14734,7 @@ const HELP = {
       'For GSTR-3B open **GST → GST review**, pick the client and month, load purchases and the **GSTR-2B** — the Reconciliation tab shows matched, missing and mismatched bills. The summary gives the 3B figures. Purchase bills can be read with the bill reader (PDF or photo).',
       [['GST review', 'gst']]],
     [['tds', '26q', '24q', '27q', 'challan', 'deductee', '194', '393', 'form 16', 'traces', 'tcs'],
-      'TDS has two places: **TDS → TDS / TCS work** for the quarterly returns and due dates, and **TDS → TDS working** for deductee-wise entries, challans and return data. Sections show both the old (1961 Act) and new (2025 Act) numbers.',
+      'TDS has two places: **TDS → TDS / TCS work** for the quarterly returns and due dates, and **TDS → TDS working** for the monthly payment working (load the client’s TDS data → section / payment-code wise TDS + interest to pay, with a rate check), deductee-wise entries, challans and return data. Sections show both the old (1961 Act) and new (2025 Act) numbers.',
       [['TDS working', 'tds'], ['TDS work', 'work']]],
     [['mca', 'roc', 'aoc', 'mgt', 'dir-3', 'kyc', 'company', 'llp', 'agm', 'director'],
       '**MCA → Companies & LLPs** holds each company / LLP with its AGM date, ROC due dates (AOC-4, MGT-7, Form 11, Form 8) and directors with DIR-3 KYC. The filing work itself is in **MCA → MCA / ROC work**.',
