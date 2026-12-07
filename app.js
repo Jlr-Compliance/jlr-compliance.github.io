@@ -8157,6 +8157,7 @@ VIEWS.gst = async v => {
     toast(`E-invoices from the portal: ${e.n} B2B invoice(s) with IRN (read ${when}). Credit notes and exports are not in this list — upload the e-invoice Excel to check those.`);
   }
   const EINV_TIP = { amt: 'Taxable or tax differs — correct the sales register / GSTR-1 entry, or the e-invoice (credit / debit note)', gst: 'Customer GSTIN differs — check which is right; GSTR-1 shows the e-invoice GSTIN',
+    cxl: 'Invoice with no e-invoice, reversed in full by a credit note in the books (the note’s original invoice no). If the IRN was cancelled, leave BOTH the invoice and the credit note out of GSTR-1 — delete the two rows in GSTR-1 entry (× at the end of each row), then Save. If the invoice still stands, generate the e-invoices.',
     tbl: 'E-invoice issued, but the sales row is in B2C / nil-rated — mark it Export (with / without payment) or SEZ, or add the customer GSTIN, in step 2 · Workings, then Save',
     noBook: 'E-invoice issued but not in the sales register — add it, or check with the client (cancel only within 24 h of IRN)', noEinv: 'No e-invoice found — generate the IRN, or check the number / month', cnl: 'IRN cancelled but still in the sales register — remove it or issue a new e-invoice', ok: '' };
   const einvBooks = ev => { const D0 = g1Drafts[c.id + '|' + period], src = D0 && D0.dirty ? { ...row, g1: { ...(row.g1 || {}), sales: D0.sales } } : row, B = { ...EINV.books(src, c), draft: !!(D0 && D0.dirty) };   /* v143: unsaved GSTR-1 entry counts too */ return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.map(b => b.ty === 'Invoice' && ['B2B', 'SEZ'].includes(b.tb) ? b : { ...b, opt: true }), only: true } : B; };   /* v147: portal list — exports / notes still matched when the portal has them, never flagged "No e-invoice" */
@@ -8176,7 +8177,7 @@ VIEWS.gst = async v => {
       ${EINV_TIP[grEinvF] ? `<p class="muted small" style="margin:0 0 6px">${EINV_TIP[grEinvF]}</p>` : ''}
       ${L.length ? `<div class="table-wrap"><table class="small"><thead><tr><th>Document</th><th>Customer</th><th>GSTIN (books / e-invoice)</th><th class="num">Taxable · books</th><th class="num">e-invoice</th><th class="num">Tax · books</th><th class="num">e-invoice</th></tr></thead><tbody>
         ${L.slice(0, 300).map(x => { const d = x.b || x.e, g1 = x.b ? x.b.g : '', g2 = x.e ? x.e.g : '';
-          return `<tr><td>${sh(d.ty)} <b>${esc(d.no)}</b><div class="muted tiny">${dd((x.b || {}).d || (x.e || {}).d)}${x.e && x.e.irn ? ` · IRN …${esc(x.e.irn.slice(-8))}` : ''}${x.st === 'tbl' ? ` · <span class="late">books: ${esc({ B2CS: 'B2C (others)', B2CL: 'B2C (large)', NIL: 'nil / exempt', CDNUR: 'note, unregistered' }[x.b.tb] || x.b.tb)}</span>` : ''}</div></td>
+          return `<tr><td>${sh(d.ty)} <b>${esc(d.no)}</b><div class="muted tiny">${dd((x.b || {}).d || (x.e || {}).d)}${x.e && x.e.irn ? ` · IRN …${esc(x.e.irn.slice(-8))}` : ''}${x.st === 'cxl' ? ` · <span class="late">reversed by ${x.cn.map(c => `${esc(c.no)} (${gst$(c.tx)})`).join(', ')}</span>` : ''}${x.st === 'tbl' ? ` · <span class="late">books: ${esc({ B2CS: 'B2C (others)', B2CL: 'B2C (large)', NIL: 'nil / exempt', CDNUR: 'note, unregistered' }[x.b.tb] || x.b.tb)}</span>` : ''}</div></td>
             <td class="wrap">${esc((x.b && x.b.nm) || (x.e && x.e.nm) || '—')}</td>
             <td class="tiny">${esc(g1 || '—')}${g2 && g2 !== g1 ? `<div class="${g1 ? 'late' : ''}">${esc(g2)}</div>` : ''}</td>${cell(x.b, x.e, 'tx')}${cell(x.b, x.e, 'tax')}</tr>`; }).join('')}
         </tbody></table></div>${L.length > 300 ? `<p class="muted small">Showing 300 of ${L.length} — download the Excel for all.</p>` : ''}` : '<div class="empty small">Nothing here.</div>'}
@@ -8189,7 +8190,7 @@ VIEWS.gst = async v => {
     const order = [...Object.keys(EINV.ST).filter(k => k !== 'ok'), 'ok'];   // problems first
     R.list.slice().sort((a, b) => order.indexOf(a.st) - order.indexOf(b.st)).forEach(x => { const b = x.b || {}, e = x.e || {}, d = x.b || x.e;
       aoa.push([EINV.ST[x.st], d.ty, d.no, b.d || '', e.d || '', b.nm || e.nm || '', b.g || '', e.g || '', x.b ? b.tx : '', x.e ? e.tx : '', x.b ? b.tax : '', x.e ? e.tax : '',
-        x.b && x.e ? GR.r2(b.tx - e.tx) : '', x.b && x.e ? GR.r2(b.tax - e.tax) : '', e.irn || '', EINV_TIP[x.st] || '']); });
+        x.b && x.e ? GR.r2(b.tx - e.tx) : '', x.b && x.e ? GR.r2(b.tax - e.tax) : '', e.irn || '', (x.cn ? `Reversed by ${x.cn.map(c => c.no).join(', ')}. ` : '') + (EINV_TIP[x.st] || '')]); });
     const ws = X.utils.aoa_to_sheet(aoa); ws['!cols'] = [18, 10, 18, 12, 12, 30, 17, 17, 14, 14, 12, 12, 12, 12, 30, 50].map(w => ({ wch: w }));
     X.utils.book_append_sheet(wb, ws, 'E-invoice vs sales');
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['E-invoice vs sales register', `${c.name} · ${c.gstin} · ${monthLabel(grMonth)}`], [], ...order.map(k => [EINV.ST[k], R.cnt[k]]), [], ['Compared with', B.src], ['E-invoice file', ev.file || '']]), 'Summary');
@@ -8822,12 +8823,12 @@ const EINV = (() => {
       if (!x || !String(r.no ?? '').trim()) return;   // v146: every numbered document is read; need = it should have an e-invoice
       const need = ['B2B', 'SEZ', 'EXP', 'CDNR'].includes(x.table) || (x.table === 'CDNUR' && /^(Export|SEZ)/.test(r.exp || ''));
       const ty = r.ty || 'Invoice', k = key(ty, r.no);
-      const o = map.get(k) || { k, ty, no: String(r.no).trim(), d: r.d || '', g: String(r.gstin || '').toUpperCase(), nm: r.name || '', tx: 0, tax: 0, tb: x.table, need };
+      const o = map.get(k) || { k, ty, no: String(r.no).trim(), d: r.d || '', g: String(r.gstin || '').toUpperCase(), nm: r.name || '', tx: 0, tax: 0, tb: x.table, need, ono: ty !== 'Invoice' && String(r.ono ?? '').trim() ? String(r.ono).trim() : undefined };
       o.tx = r2(o.tx + Math.abs(x.amt || 0)); o.tax = r2(o.tax + Math.abs((x.ig || 0) + (x.cg || 0) + (x.sg || 0) + (x.cs || 0))); map.set(k, o);
     });
     return { rows: [...map.values()], src };
   }
-  const ST = { ok: 'Matched', amt: 'Amount differs', gst: 'GSTIN differs', tbl: 'In books as B2C / nil', noBook: 'E-invoice not in books', noEinv: 'No e-invoice', cnl: 'Cancelled IRN in books' };
+  const ST = { ok: 'Matched', amt: 'Amount differs', gst: 'GSTIN differs', tbl: 'In books as B2C / nil', noBook: 'E-invoice not in books', noEinv: 'No e-invoice', cxl: 'Reversed by credit note', cnl: 'Cancelled IRN in books' };
   function compare(E, B) {
     const bm = new Map(B.map(b => [b.k, b])), seen = new Set(), list = [];
     E.forEach(e => {
@@ -8838,7 +8839,15 @@ const EINV = (() => {
       const st = e.g && b.g && e.g !== b.g ? 'gst' : Math.abs(e.tx - b.tx) > 1 || Math.abs(e.tax - b.tax) > 1 ? 'amt' : 'ok';
       list.push({ st, e, b });
     });
-    B.forEach(b => { if (!seen.has(b.k) && b.need !== false && !b.opt) list.push({ st: 'noEinv', b }); });
+    // v161: an invoice with no e-invoice that a credit note in the books reverses in full (note's "original invoice no") = cancelled through a credit note
+    const NI = v => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''), byOno = new Map();
+    B.forEach(b => { if (b.ty === 'Credit Note' && b.ono) { const k = NI(b.ono); byOno.set(k, [...(byOno.get(k) || []), b]); } });
+    const cxlN = new Set();
+    B.forEach(b => { if (seen.has(b.k) || b.need === false || b.opt) return;
+      if (b.ty === 'Invoice') { const C = byOno.get(NI(b.no)) || []; const t = C.reduce((a, c) => a + c.tx, 0);
+        if (C.length && Math.abs(t - b.tx) <= 1) { C.forEach(c => cxlN.add(c.k)); list.push({ st: 'cxl', b, cn: C }); return; } }
+      list.push({ st: 'noEinv', b }); });
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].st === 'noEinv' && cxlN.has(list[i].b.k)) list.splice(i, 1);   // the reversing note is shown with its invoice
     const cnt = Object.fromEntries(Object.keys(ST).map(k => [k, list.filter(x => x.st === k).length]));
     return { list, cnt, cancelled: E.filter(e => e.cnl).length };
   }
@@ -10434,7 +10443,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v160';
+const APP_VER = 'jlr-shell-v161';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
