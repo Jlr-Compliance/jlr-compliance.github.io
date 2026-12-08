@@ -8094,11 +8094,14 @@ VIEWS.gst = async v => {
     if (!confirm(`${f.name} — ${res.source}\n\n${C.length} lines: ${Object.entries(tab).map(([k, v]) => `${k} ${v}`).join(' · ')}\nTaxable value: ${gst$(taxable)}${nilAmt ? `\nNil / exempt / non-GST: ${gst$(nilAmt)}` : ''}\nGST worked out: ${gst$(tax)} · GST in file: ${gst$(res.fileTax)}${diff > 1 ? '  ⚠ check' : '  ✓'}`
       + `${left.length ? `\n\nLeft out:\n• ${left.join('\n• ')}` : ''}${res.skipped.split ? `\n\n${res.skipped.split.n} invoice(s) had items at two GST rates — each split into two rows (one per rate).` : ''}${bad ? `\n\n${bad} row(s) need a correction — shown in red in GSTR-1 entry.` : ''}\n\nLoad into GSTR-1 entry? Check the rows there, then Save to update the draft GSTR-3B.`)) return false;
     const key = c.id + '|' + period, g = row.g1 || {};
-    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
     if (cur.sales.some(r => Object.keys(r).length) && !confirm('Replace the sales rows already in GSTR-1 entry with these?')) return false;
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));   // v70: the upload can be undone in GSTR-1 entry
-    cur.sales = res.lines.map(x => ({ ...x }));
+    { const isT = x => x.src === 'portal' && /^B2CS-/.test(String(x.no || ''));   // v170: B2CS totals from a GSTR-1 Excel go to the B2CS tab
+      cur.sales = res.lines.filter(x => !isT(x)).map(x => ({ ...x }));
+      const T = res.lines.filter(isT).map(x => ({ state: x.state || '', rate: x.rate, tx: x.tx, ...(x.cess ? { cess: x.cess } : {}) }));
+      cur.b2cs = T.length ? T : (cur.b2cs || []); }
     if (res.hsn && (res.hsn.B2B || res.hsn.B2C)) { cur.hsnB2B = res.hsn.B2B || null; cur.hsnB2C = res.hsn.B2C || null; cur.hsnSrc = { ...(res.hsn.B2B ? { B2B: 'GSTR-1 Excel (' + f.name + ')' } : {}), ...(res.hsn.B2C ? { B2C: 'GSTR-1 Excel (' + f.name + ')' } : {}) }; }   // v169
     if (res.docs && res.docs.length) cur.docs = res.docs.map(x => ({ ...x, series: x.series.map(y => ({ ...y })) }));
     cur.dirty = true; cur.last = G1U.snap(cur); cur.up = res.lines.map(x => ({ no: x.no, name: x.name, nil: x.nil || '', exp: x.exp || '' })); g1Drafts[key] = cur;
@@ -8110,7 +8113,7 @@ VIEWS.gst = async v => {
   async function billsToSales(lines, lbl) {
     for (const l of lines) if (l.cur && +l.fam && l.d && !+l.fx) { const x = await FBIL.rate(l.cur, l.d).catch(() => null); if (x) { l.fx = x.rate; l.fxd = x.date; l.tx = GR.r2(+l.fam * x.rate); } else delete l.tx; }   // v150: no rate → taxable left blank (not the foreign amount)
     const key = c.id + '|' + period, g = row.g1 || {};
-    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
     const kOf = r => (r.ty || 'Invoice') + '|' + GR.normInv(r.no), have = new Set(cur.sales.filter(r => r.no).map(kOf));
     const add = lines.filter(l => !have.has(kOf(l))), dup = lines.length - add.length;
@@ -8140,7 +8143,7 @@ VIEWS.gst = async v => {
   function einvMark(list, out) {
     const key = c.id + '|' + period, g = row.g1 || {};
     if (!(g.sales || []).length && !g1Drafts[key]) { toast('Save the GSTR-1 entry first — this works on its rows', true); return; }
-    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
     const want = new Set(list.split('~').filter(Boolean).map(s => { const [ty, ...no] = s.split('|'); return ty + '|' + GR.normInv(no.join('|')); }));
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
@@ -8676,6 +8679,9 @@ const G1 = (() => {
     ['cess', 'Cess', 'num', 72], ['exp', 'Export / SEZ', EXPSEZ, 150]];
   const ADV = [['ty', 'Type', ADVT, 170], ['d', 'Date', 'date', 118], ['rv', 'Receipt voucher no', 'text', 120], ['name', 'Customer name', 'text', 170],
     ['gstin', 'Customer GSTIN', 'gstin', 150], ['state', 'State (if no GSTIN)', 'state', 140], ['amt', 'Amount (excl. GST)', 'num', 110], ['rate', 'GST %', RATES, 64], ['cess', 'Cess', 'num', 72]];
+  // v170: Table 7 entered as totals — place of supply × rate (as on the portal / Tally GSTR-1 Excel), no invoices
+  const B2CS = [['state', 'Place of supply', 'state', 170], ['rate', 'GST %', RATES, 64], ['tx', 'Taxable value', 'num', 130], ['cess', 'Cess', 'num', 80], ['ecom', 'E-commerce GSTIN (if any)', 'gstin', 150]];
+  const b2csRows = (L, own) => (L || []).map((r, i) => Object.keys(r).length ? { src: 'b2cs', d: '', no: `B2CS-${code(r.state) || own}-${n(r.rate)}-${i + 1}`.slice(0, 16), ty: 'Invoice', name: 'B2C (others) — total', state: r.state || '', rate: r.rate, tx: r.tx, cess: r.cess, ...(has(r.ecom) ? { ecom: r.ecom } : {}) } : {});
   const filled = (row, cols) => cols.some(([k]) => has(row[k]));
   // place of supply / tax for any row type
   function tax(row, own, amtKey = 'tx') {
@@ -8689,6 +8695,7 @@ const G1 = (() => {
   }
   // ---------------- Sales ----------------
   function calcSales(rows, own, ownGstin, ov) {   // ov (v153): { B2B, B2C } = HSN summary given separately (manual / e-invoice / Tally) → row HSN not needed
+    if (ov && Array.isArray(ov.b2cs) && ov.b2cs.some(r => has(r.tx))) rows = [...(rows || []), ...b2csRows(ov.b2cs.filter(r => has(r.tx)), own)];   // v170: B2CS totals tab
     const hOv = ov && typeof ov === 'object' && !Array.isArray(ov) ? { B2B: !!(ov.hsnB2B && ov.hsnB2B.length), B2C: !!(ov.hsnB2C && ov.hsnB2C.length) } : {};
     const out = rows.map(row => ({ row, x: filled(row, SALES) ? tax(row, own) : null }));
     const invVal = {};
@@ -8696,13 +8703,13 @@ const G1 = (() => {
     out.forEach(o => {
       if (!o.x) return; const r = o.row, x = o.x, t = r.ty || 'Invoice';
       x.type = t;
-      x.table = t !== 'Invoice' ? (has(r.gstin) ? 'CDNR' : 'CDNUR') : has(r.nil) ? 'NIL' : /^SEZ/.test(r.exp || '') ? 'SEZ' : /^Export/.test(r.exp || '') ? 'EXP'
+      x.table = r.src === 'b2cs' ? 'B2CS' : t !== 'Invoice' ? (has(r.gstin) ? 'CDNR' : 'CDNUR') : has(r.nil) ? 'NIL' : /^SEZ/.test(r.exp || '') ? 'SEZ' : /^Export/.test(r.exp || '') ? 'EXP'
         : has(r.gstin) ? 'B2B' : (x.inter && has(r.no) && invVal[up(r.no)] > 100000 ? 'B2CL' : 'B2CS');
       const no = String(r.no ?? ''), sumOnly = x.table === 'B2CS' || x.table === 'NIL';   // v91: B2C (others) / nil-exempt are reported as totals — invoice no & date optional (series go in table 13)
       x.check = has(r.cur) && has(r.fam) && !has(r.fx) ? 'Exchange rate missing — press Get RBI exchange rates' : x.table !== 'NIL' && !(Math.abs(x.amt) > 0) ? 'Zero value — the GST portal rejects it (RET191239). Free supply? Set “Leave out of GSTR-1” = Yes (still counted in Table 13), or type the taxable value' : !sumOnly && !has(r.d) ? 'Date missing' : !sumOnly && !has(no) ? 'Invoice no missing' : no.length > 16 ? 'Invoice no over 16 characters' : / /.test(no.trim()) ? 'Remove spaces from invoice no'
         : !has(r.tx) ? 'Taxable value missing'
         : has(r.gstin) && up(r.gstin).length !== 15 ? 'Customer GSTIN must be 15 characters' : has(r.gstin) && up(r.gstin) === up(ownGstin) ? 'Customer GSTIN = client\'s own GSTIN'
-        : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && !hOv[['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C'] && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
+        : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp', 'b2cs'].includes(r.src) && r.nil !== 'Non-GST' && !hOv[['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C'] && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
         : has(r.eco) && up(r.eco).length !== 15 ? 'E-commerce GSTIN must be 15 characters'
         : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) && !(x.table === 'CDNUR' && !/^(Export|SEZ)/.test(r.exp || '') && !(x.inter && x.amt > 100000)) ? 'Original invoice no needed for a note' : 'OK';   // v157: B2C (small) notes are netted into Table 7 — no original no needed   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
       if (r.out === 'Yes') { x.out = true; x.check = 'Left out of GSTR-1'; }   // v162
@@ -8803,7 +8810,7 @@ const G1 = (() => {
     const setup = get('Setup') || []; const g = String((setup[3] || [])[1] || '').trim().toUpperCase();
     return { sales, amend, adv, docs, gstin: g };
   }
-  return { SALES, AMEND, ADV, RATES, calcSales, calcAmend, calcAdv, summary, toRegister, fromWorkbook, code, sname, has };
+  return { SALES, AMEND, ADV, B2CS, b2csRows, RATES, calcSales, calcAmend, calcAdv, summary, toRegister, fromWorkbook, code, sname, has };
 })();
 
 /* =====================================================================
@@ -9422,7 +9429,7 @@ const g1Drafts = {};
 const g1Flt = {};   // v83: GSTR-1 entry filters per tab (sales / amend / adv)
 // v70: undo for GSTR-1 entry edits not yet saved — one step per burst of typing / paste / upload / row delete
 const G1U = {
-  snap: D => JSON.stringify({ sales: D.sales, amend: D.amend, adv: D.adv, docs: D.docs, hsnB2B: D.hsnB2B || null, hsnB2C: D.hsnB2C || null, hsnSrc: D.hsnSrc || {} }),
+  snap: D => JSON.stringify({ sales: D.sales, b2cs: D.b2cs || [], amend: D.amend, adv: D.adv, docs: D.docs, hsnB2B: D.hsnB2B || null, hsnB2C: D.hsnB2C || null, hsnSrc: D.hsnSrc || {} }),
   init(D) { if (!D.hist) { D.hist = []; D.last = this.snap(D); D.saved = D.last; } },
   mark(D) {   // call after a change; keeps the state from before this burst
     this.init(D); if (!D.burst) { D.hist.push(D.last); if (D.hist.length > 30) D.hist.shift(); D.burst = true; }
@@ -9430,7 +9437,7 @@ const G1U = {
   },
   undo(D) {
     this.init(D); clearTimeout(D.tm); D.burst = false; const prev = D.hist.pop(); if (!prev) return false;
-    const o = JSON.parse(prev); Object.assign(D, { sales: o.sales, amend: o.amend, adv: o.adv, docs: o.docs, hsnB2B: o.hsnB2B || null, hsnB2C: o.hsnB2C || null, hsnSrc: o.hsnSrc || {} }); D.last = prev; D.dirty = prev !== D.saved; return true;
+    const o = JSON.parse(prev); Object.assign(D, { sales: o.sales, b2cs: o.b2cs || [], amend: o.amend, adv: o.adv, docs: o.docs, hsnB2B: o.hsnB2B || null, hsnB2C: o.hsnB2C || null, hsnSrc: o.hsnSrc || {} }); D.last = prev; D.dirty = prev !== D.saved; return true;
   },
   saved(D) { this.init(D); clearTimeout(D.tm); D.burst = false; D.last = D.saved = this.snap(D); D.hist = []; }
 };
@@ -9479,17 +9486,18 @@ function learnSales(c, D) {
 }
 function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {   // v57: mode 'data' = step 1 (templates only), 'work' = step 2 (the sheet)
   const row = getRow(), key = c.id + '|' + row.period;
-  if (!g1Drafts[key]) { const g = row.g1 || {}; g1Drafts[key] = { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false }; }
+  if (!g1Drafts[key]) { const g = row.g1 || {}; g1Drafts[key] = { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false }; }
   const D = g1Drafts[key]; G1U.init(D);
-  const COLS = { sales: G1.SALES, amend: G1.AMEND, adv: G1.ADV };
+  if (!D.b2cs) D.b2cs = [];
+  const COLS = { sales: G1.SALES, b2cs: G1.B2CS, amend: G1.AMEND, adv: G1.ADV };
   const own = String(c.gstin || '').slice(0, 2);
-  const calc = () => ({ sales: G1.calcSales(D.sales, own, c.gstin, D), amend: G1.calcAmend(D.amend, own), adv: G1.calcAdv(D.adv, own) });
+  const calc = () => ({ sales: G1.calcSales(D.sales, own, c.gstin, D), b2cs: G1.calcSales(G1.b2csRows(D.b2cs, own), own, c.gstin, { hsnB2B: [1], hsnB2C: [1] }), amend: G1.calcAmend(D.amend, own), adv: G1.calcAdv(D.adv, own) });
   const fmt = x => x == null ? '' : Number(x).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const sm = () => G1.summary(D, c);
   if (mode === 'data' && COLS[g1Tab] == null && g1Tab !== 'docs') g1Tab = 'sales';
   o.innerHTML = mode === 'data' ? `<div class="g1-bar"><b>GSTR-1 entry</b><span class="spacer"></span><span class="small" data-g1st></span>
       <button class="btn sm" data-g1undo disabled title="Undo the last change not yet saved">↶ Undo</button><button class="btn sm" data-g1dl>Blank template</button><button class="btn sm" data-g1up>Upload filled template</button><button class="btn sm primary" data-g1save>Save</button></div><div data-g1body></div>`
-    : `<div class="g1-bar"><div class="seg">${[['sales', 'Sales'], ['amend', 'Amendments'], ['adv', 'Advances'], ['docs', 'Documents'], ['hsn', 'HSN'], ['sum', 'Summary']]
+    : `<div class="g1-bar"><div class="seg">${[['sales', 'Sales'], ['b2cs', 'B2CS'], ['amend', 'Amendments'], ['adv', 'Advances'], ['docs', 'Documents'], ['hsn', 'HSN'], ['sum', 'Summary']]
       .map(([k, l]) => `<button data-g1t="${k}" class="${g1Tab === k ? 'on' : ''}">${l}${COLS[k] ? ` <small data-g1n="${k}"></small>` : ''}</button>`).join('')}</div>
       <span class="spacer"></span><span class="small" data-g1st></span>
       <button class="btn sm" data-g1undo disabled title="Undo the last change not yet saved">↶ Undo</button><button class="btn sm" data-g1xl>Download Excel</button><button class="btn sm" data-g1json title="JSON for GST portal → GSTR-1 → Prepare offline → Upload">GSTR-1 JSON</button><button class="btn sm" data-g1wb title="Your GST Workings master template, filled for the whole financial year">GST workings (master)</button>
@@ -9514,7 +9522,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if (kind === 'date') return `<input type="date" ${a} value="${esc(val)}">`;
     return `<input ${a} value="${esc(val)}" ${kind === 'num' ? 'inputmode="decimal" class="r"' : ''} ${kind === 'gstin' ? 'maxlength="15" class="up"' : ''} spellcheck="false" autocomplete="off">`;
   }
-  const AUTO = { sales: [['sc', 'State', 'st'], ['io', 'Intra/Inter'], ['ig', 'IGST'], ['cg', 'CGST'], ['sg', 'SGST'], ['val', 'Value'], ['table', 'Table']],
+  const AUTO = { sales: [['sc', 'State', 'st'], ['io', 'Intra/Inter'], ['ig', 'IGST'], ['cg', 'CGST'], ['sg', 'SGST'], ['val', 'Value'], ['table', 'Table']], b2cs: [['io', 'Intra/Inter'], ['ig', 'IGST'], ['cg', 'CGST'], ['sg', 'SGST']],
     amend: [['st', 'State'], ['ig', 'IGST'], ['cg', 'CGST'], ['sg', 'SGST'], ['val', 'Value'], ['table', 'Table']], adv: [['st', 'Place of supply'], ['ig', 'IGST'], ['cg', 'CGST'], ['sg', 'SGST']] };
   function autoCells(tab, x) {
     if (!x) return AUTO[tab].map(() => '<td class="g1-auto"></td>').join('') + '<td class="g1-auto"></td>';
@@ -9527,7 +9535,8 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     const nShow = Math.max(rows.length + 5, 12);
     while (rows.length < nShow) rows.push({});
     const C = calc()[tab];
-    body.innerHTML = `<p class="muted small">${tab === 'sales' ? 'One row per invoice — an invoice with two GST rates = two rows with the same invoice no. Leave GSTIN blank for unregistered customers.'
+    body.innerHTML = `<p class="muted small">${tab === 'b2cs' ? 'B2C (others) — Table 7 as <b>totals</b>: one row per place of supply and GST rate (no invoices needed). Use this when the client gives B2CS totals (e.g. Tally GSTR-1 Excel). Net of credit notes to unregistered customers: type a minus figure if needed. These rows are added to the B2C invoices on the Sales tab.'
+        : tab === 'sales' ? 'One row per invoice — an invoice with two GST rates = two rows with the same invoice no. Leave GSTIN blank for unregistered customers.'
         : tab === 'amend' ? 'Corrections to invoices / notes reported in an EARLIER month. Enter the full corrected values (not the difference).'
         : 'Amount = advance EXCLUDING GST. 11A = received, invoice not yet issued · 11B = adjusted against an invoice this month.'}
       <b>Tip:</b> copy rows from Excel and paste into the first cell — they fill across.</p>
@@ -9591,7 +9600,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     if (clr) clr.hidden = !keys.length;
   }
   let t;
-  const SEL = { sales: new Set(), amend: new Set(), adv: new Set() };   // v151: rows ticked in the # column — a change in one ticked row is copied to all ticked rows
+  const SEL = { sales: new Set(), b2cs: new Set(), amend: new Set(), adv: new Set() };   // v151: rows ticked in the # column — a change in one ticked row is copied to all ticked rows
   const selInfo = tab => { const x = $('[data-g1selinfo]', body); if (!x) return; const n = SEL[tab].size;
     x.innerHTML = n ? `<b>${n} row${n > 1 ? 's' : ''} ticked</b> — change a cell in any ticked row and it is copied to all ${n} <button class="link small" data-g1selclr>Clear ticks</button>` : '';
     $$('tbody tr[data-row]', body).forEach(tr => { const on = SEL[tab].has(+tr.dataset.row); tr.style.background = on ? '#dbeafe' : ''; const cb = $('[data-g1sel]', tr); if (cb) cb.checked = on; }); };
@@ -9887,7 +9896,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     }
     if ('g1save' in d) {
       const clean = list => list.filter(r => Object.keys(r).length);
-      const g1 = { sales: clean(D.sales), amend: clean(D.amend), adv: clean(D.adv), docs: D.docs.filter(x => x.from || x.to || x.total || x.cancelled), ...(D.hsnB2B && D.hsnB2B.length ? { hsnB2B: D.hsnB2B } : {}), ...(D.hsnB2C && D.hsnB2C.length ? { hsnB2C: D.hsnB2C } : {}), ...(D.hsnB2B || D.hsnB2C ? { hsnSrc: D.hsnSrc || {} } : {}), at: new Date().toISOString(), by: me.id };
+      const g1 = { sales: clean(D.sales), ...(clean(D.b2cs || []).length ? { b2cs: clean(D.b2cs) } : {}), amend: clean(D.amend), adv: clean(D.adv), docs: D.docs.filter(x => x.from || x.to || x.total || x.cancelled), ...(D.hsnB2B && D.hsnB2B.length ? { hsnB2B: D.hsnB2B } : {}), ...(D.hsnB2C && D.hsnB2C.length ? { hsnB2C: D.hsnB2C } : {}), ...(D.hsnB2B || D.hsnB2C ? { hsnSrc: D.hsnSrc || {} } : {}), at: new Date().toISOString(), by: me.id };
       const reg = G1.toRegister(G1.calcSales(g1.sales, own, c.gstin, g1));
       const cur = getRow().sales;
       const patch = { g1 };
@@ -10614,7 +10623,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v169';
+const APP_VER = 'jlr-shell-v170';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
