@@ -8098,7 +8098,10 @@ VIEWS.gst = async v => {
     G1U.init(cur);
     if (cur.sales.some(r => Object.keys(r).length) && !confirm('Replace the sales rows already in GSTR-1 entry with these?')) return false;
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));   // v70: the upload can be undone in GSTR-1 entry
-    cur.sales = res.lines.map(x => ({ ...x })); cur.dirty = true; cur.last = G1U.snap(cur); cur.up = res.lines.map(x => ({ no: x.no, name: x.name, nil: x.nil || '', exp: x.exp || '' })); g1Drafts[key] = cur;
+    cur.sales = res.lines.map(x => ({ ...x }));
+    if (res.hsn && (res.hsn.B2B || res.hsn.B2C)) { cur.hsnB2B = res.hsn.B2B || null; cur.hsnB2C = res.hsn.B2C || null; cur.hsnSrc = { ...(res.hsn.B2B ? { B2B: 'GSTR-1 Excel (' + f.name + ')' } : {}), ...(res.hsn.B2C ? { B2C: 'GSTR-1 Excel (' + f.name + ')' } : {}) }; }   // v169
+    if (res.docs && res.docs.length) cur.docs = res.docs.map(x => ({ ...x, series: x.series.map(y => ({ ...y })) }));
+    cur.dirty = true; cur.last = G1U.snap(cur); cur.up = res.lines.map(x => ({ no: x.no, name: x.name, nil: x.nil || '', exp: x.exp || '' })); g1Drafts[key] = cur;
     grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
     { const snap = rawSnap(f, sheets); if (snap) save({ reco: { ...(row.reco || {}), salesRaw: snap } }).catch(e0 => console.warn(e0)); }   // v165: for the "Sales Register (as received)" sheet
     toast(`${C.length} lines loaded into GSTR-1 entry — check, then Save`); return true;
@@ -8678,7 +8681,7 @@ const G1 = (() => {
   function tax(row, own, amtKey = 'tx') {
     const amt = n(row[amtKey]);
     const sc = has(row.gstin) ? up(row.gstin).slice(0, 2) : /^Export/.test(row.exp || '') ? '99' : has(row.state) ? (code(row.state) || '??') : own;
-    const inter = has(row.exp) || sc !== own;
+    const inter = has(row.exp) || sc !== own || row.io === 'Inter';   // v169: io = Inter for Table 8 totals (no state)
     const nil = has(row.nil), without = /Without/.test(row.exp || '');
     const ig = !nil && inter && !without ? r2(amt * n(row.rate) / 100) : 0;
     const cg = !nil && !inter ? r2(amt * n(row.rate) / 200) : 0;
@@ -8741,7 +8744,7 @@ const G1 = (() => {
       if (r.rc === 'Yes') add(T('RCM'), x);
       if (!has(r.nil)) add(rateW[n(r.rate)] = rateW[n(r.rate)] || Z(), x, x.sign);
       if (x.table === 'B2CS') { const k = x.st + '|' + n(r.rate); add(b2cs[k] = b2cs[k] || Z(), x); }
-      if (x.table === 'NIL') { const k = (x.inter ? 'Inter' : 'Intra') + '|' + (has(r.gstin) ? 'Reg' : 'Unreg') + '|' + r.nil; t8[k] = r2((t8[k] || 0) + x.amt); }
+      if (x.table === 'NIL') { const k = (x.inter ? 'Inter' : 'Intra') + '|' + (has(r.gstin) || r.reg === 'Yes' ? 'Reg' : 'Unreg') + '|' + r.nil; t8[k] = r2((t8[k] || 0) + x.amt); }
       const tab = ['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C';
       const hs = String(r.hsn ?? '').trim(), uqc = /^99/.test(hs) ? 'NA' : (r.uqc || 'NA'), rate = has(r.nil) ? 0 : n(r.rate), k = [tab, hs, rate, uqc].join('|');   // v132: no "undefined"
       const h = hsn[k] = hsn[k] || { ...Z(), q: 0 }; add(h, x, x.sign); h.q = r2(h.q + x.sign * n(r.qty));
@@ -8770,7 +8773,11 @@ const G1 = (() => {
       const a0 = auto[nat], typedAny = has(typed.from) || has(typed.to) || has(typed.total), a = a0 && !typedAny && a0.length ? a0 : null;
       const from = a ? first(a, 'no') : typed.from || '', to = a ? last(a, 'no') : typed.to || '', total = a ? a.length : n(typed.total), cancelled = n(typed.cancelled);
       // v144: one row per number series (prefix before the running number, e.g. BLRAI2627SI / BLROI2627SI / BLROE2627SI)
-      const series = a ? seriesOf(a) : total ? [{ from, to, total }] : [];
+      const tser = (typed.series || []).filter(x => n(x.total));   // v169: several series typed / imported (e.g. Tally GSTR-1 Excel "docs" sheet)
+      const series = tser.length ? tser.map(x => ({ from: x.from || '', to: x.to || '', total: n(x.total), c0: n(x.cancelled) })) : a ? seriesOf(a) : total ? [{ from, to, total }] : [];
+      if (tser.length) { series.forEach(x => { x.cancelled = x.c0; x.net = x.total - x.c0; delete x.c0; });
+        const T = series.reduce((q, x) => q + x.total, 0), Cn = series.reduce((q, x) => q + x.cancelled, 0);
+        return { nat, from: series[0].from, to: series[series.length - 1].to, total: T, cancelled: Cn, net: T - Cn, series, auto: false, typed: true, af: '', at: '', an: 0, aser: 0 }; }
       series.forEach((x, k) => { x.cancelled = k === 0 ? cancelled : 0; x.net = x.total - x.cancelled; });
       return { nat, from, to, total, cancelled, net: total ? total - cancelled : 0, series, auto: !!a0, typed: !!(a0 && typedAny), af: a0 && a0.length ? first(a0, 'no') : '', at: a0 && a0.length ? last(a0, 'no') : '', an: a0 ? a0.length : 0, aser: a0 && a0.length ? seriesOf(a0).length : 0 }; });
     return { S, A, V, tables, rateW, b2cs, t8, hsn, payable, docs, errors, leftOut, okCount: ok.length };
@@ -9138,7 +9145,8 @@ const SALESIN = (() => {
         if (/cancel/i.test(String(get(row, 'st') || ''))) { skipped.void.n++; continue; }
         const d = K.k === 'b2cs' ? (opts.month ? opts.month + '-01' : '') : xdate(get(row, 'd'));
         if (opts.month && d && d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += Math.abs(tx); continue; }
-        const ig = n(get(row, 'ig')), cg = n(get(row, 'cg')), sg = n(get(row, 'sg')), cs = n(get(row, 'cs')), tax = ig + cg + sg;
+        const noTaxCols = C.ig < 0 && C.cg < 0 && C.sg < 0;   // v169: the GST offline-tool layout has only rate + taxable value
+        const ig = n(get(row, 'ig')), cg = n(get(row, 'cg')), sg = n(get(row, 'sg')), cs = n(get(row, 'cs')), tax = noTaxCols ? r2(Math.abs(tx) * n(get(row, 'rate')) / 100) : ig + cg + sg;
         const nt = String(get(row, 'nty') || '').trim().toUpperCase(), ity = P(get(row, 'ity')), ety = P(get(row, 'ety'));
         const isNote = K.k === 'cdnr' || K.k === 'cdnur', sign = isNote && nt !== 'D' ? -1 : 1; fileTax += sign * tax;
         const o = { src: 'portal', d: d || '', no: K.k === 'b2cs' ? `B2CS-${String(get(row, 'pos') || '').slice(0, 2)}-${n(get(row, 'rate'))}` : String(get(row, 'no')).trim(),
@@ -9154,8 +9162,35 @@ const SALESIN = (() => {
         lines.push(o); got[K.k] = (got[K.k] || 0) + 1;
       }
     }
+    // v169: the rest of the offline-tool workbook (Tally "GSTR-1" Excel export): exemp (Table 8), hsn(b2b) / hsn(b2c) (Table 12), docs (Table 13)
+    const extra = {};
+    const shOf = re => sheets.find(s => re.test(String(s.name || '').trim()));
+    const ex = shOf(/^exemp$/i);
+    if (ex) { const R = ex.rows || [], hr = R.findIndex(r => (r || []).map(P).includes('description')); if (hr >= 0) {
+      const H = R[hr].map(P), cN = H.findIndex(h => /^nil/.test(h)), cE = H.findIndex(h => /^exempt/.test(h)), cG = H.findIndex(h => /^non gst/.test(h));
+      for (let r = hr + 1; r < R.length; r++) { const d0 = String((R[r] || [])[0] || ''); if (!/supplies/i.test(d0)) continue;
+        const inter = /inter/i.test(d0), reg = /\bregistered/i.test(d0) && !/unregistered/i.test(d0);
+        [[cN, 'Nil rated'], [cE, 'Exempted'], [cG, 'Non-GST']].forEach(([k, nil]) => { const v = k >= 0 ? n(R[r][k]) : 0; if (!v) return;
+          const o = { src: 'portal', d: opts.month ? opts.month + '-01' : '', no: `T8-${inter ? 'INTER' : 'INTRA'}-${reg ? 'R' : 'U'}-${{ 'Nil rated': 'NIL', Exempted: 'EX', 'Non-GST': 'NG' }[nil]}`, ty: 'Invoice',
+            name: `Table 8 — ${nil}, ${inter ? 'inter' : 'intra'}-state, ${reg ? 'registered' : 'unregistered'}`, tx: r2(v), rate: 0, nil };
+          if (reg) o.reg = 'Yes'; if (inter) o.io = 'Inter';
+          lines.push(o); got.exemp = (got.exemp || 0) + 1; }); } } }
+    const hsnOf = sh => { const R = sh.rows || [], hr = R.findIndex(r => (r || []).map(P).includes('hsn')); if (hr < 0) return null;
+      const H = R[hr].map(P), ix = re => H.findIndex(h => re.test(h)), C2 = { h: ix(/^hsn$/), d: ix(/^description/), u: ix(/^uqc/), q: ix(/quantity/), rt: ix(/^rate$/), t: ix(/^taxable/), ig: ix(/^integrated/), cg: ix(/^central/), sg: ix(/^state/), cs: ix(/^cess/) };
+      const L = []; for (let r = hr + 1; r < R.length; r++) { const row = R[r] || [], h = String(row[C2.h] ?? '').trim().replace(/\.0+$/, ''); if (!/^\d{2,8}$/.test(h)) continue;
+        const u = String(row[C2.u] ?? '').trim().split('-')[0].trim().toUpperCase() || 'NA', v = k => C2[k] >= 0 ? r2(n(row[C2[k]])) : 0;
+        L.push({ hsn: h, desc: C2.d >= 0 ? String(row[C2.d] ?? '').trim() : '', rt: nearRate(v('rt')), uqc: /^99/.test(h) ? 'NA' : u, q: /^99/.test(h) || u === 'NA' ? 0 : v('q'), t: v('t'), ig: v('ig'), cg: v('cg'), sg: v('sg'), cs: v('cs') }); }
+      return L.length ? L : null; };
+    const hb = shOf(/^hsn\s*\(\s*b2b\s*\)$/i), hc = shOf(/^hsn\s*\(\s*b2c\s*\)$/i), h1 = !hb && !hc ? shOf(/^hsn$/i) : null;
+    if (hb || hc) extra.hsn = { B2B: hb ? hsnOf(hb) : null, B2C: hc ? hsnOf(hc) : null }; else if (h1) extra.hsn = { B2B: null, B2C: hsnOf(h1) };
+    const dc = shOf(/^docs$/i);
+    if (dc) { const R = dc.rows || [], hr = R.findIndex(r => (r || []).map(P).includes('nature of document')); if (hr >= 0) {
+      const by = new Map(); for (let r = hr + 1; r < R.length; r++) { const row = R[r] || [], nat = String(row[0] ?? '').trim(); if (!nat) continue;
+        const nm = G1L.docs.find(x => x.toLowerCase() === nat.toLowerCase()) || G1L.docs.find(x => x.toLowerCase().startsWith(nat.toLowerCase().slice(0, 12))); if (!nm) continue;
+        if (!n(row[3])) continue; by.set(nm, [...(by.get(nm) || []), { from: String(row[1] ?? '').trim(), to: String(row[2] ?? '').trim(), total: n(row[3]), cancelled: n(row[4]) }]); }
+      if (by.size) extra.docs = [...by.entries()].map(([nat, series]) => ({ nat, from: series[0].from, to: series[series.length - 1].to, total: series.reduce((q, x) => q + x.total, 0), cancelled: series.reduce((q, x) => q + x.cancelled, 0), series })); } }
     skipped.month.amt = r2(skipped.month.amt);
-    return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: 'GST portal format — ' + Object.entries(got).map(([k, v]) => `${k} ${v}`).join(', ') };
+    return { lines, skipped, ...extra, fileTax: r2(Math.abs(fileTax)), source: 'GST portal format — ' + Object.entries(got).map(([k, v]) => `${k} ${v}`).join(', ') + (extra.hsn ? ' · HSN summary' : '') + (extra.docs ? ' · documents issued' : '') };
   }
   // ---- v82: ERP sales register with section blocks (B2B / Export / CRN) — DOCUMENT TYPE · DOCUMENT NO · TAXABLE VALUE · EXEMPTED · SEZ · TAX RATE · CGST/SGST/IGST ----
   const isErpHead = r => { const h = (r || []).map(P); return h.includes('document type') && h.includes('document no') && h.includes('taxable value') && (h.includes('igst') || h.includes('tax rate')); };
@@ -10579,7 +10614,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v168';
+const APP_VER = 'jlr-shell-v169';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
