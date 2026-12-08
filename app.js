@@ -6823,11 +6823,11 @@ async function readSheets(file) {
   const wb = /\.csv$/i.test(file.name) ? X.read(await file.text(), { type: 'string', raw: false }) : X.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', cellDates: false });
   return wb.SheetNames.map(n => { trimSheet(X, wb.Sheets[n]); return { name: n, rows: X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }; });
 }
-// v165: a copy of the file the client sent (as received) — kept with the month for the workings Excel. Trimmed: up to 4 sheets × 3,000 rows, ~40,000 cells, empty columns dropped
+// v165: a copy of the file the client sent (as received) — kept with the month for the workings Excel. Trimmed: up to 25 sheets × 3,000 rows, ~40,000 cells, empty columns dropped
 function rawSnap(file, sheets) {
   const out = []; let cells = 0;
   for (const sh of sheets) {
-    if (out.length >= 4 || cells > 40000) break;
+    if (out.length >= 25 || cells > 40000) break;
     const rows = []; for (const r0 of (sh.rows || [])) { if (rows.length >= 3000 || cells > 40000) break;
       const r = (r0 || []).map(v => v instanceof Date ? iso(v) : v == null ? '' : typeof v === 'string' && v.length > 200 ? v.slice(0, 200) + '…' : v); let e = r.length; while (e > 0 && (r[e - 1] === '' || r[e - 1] == null)) e--;
       if (!e) { if (rows.length) rows.push([]); continue; } rows.push(r.slice(0, e)); cells += e; }
@@ -8063,11 +8063,11 @@ VIEWS.gst = async v => {
       const ins = await safe(sb.from('client_rules').insert({ client_id: c.id, applies: 'sales', field: 'nontax', op: 'equals', val: 'NON TAXABLE', action: act, note: 'Non Taxable column of the sales register' }));
       if (ins.error) toast('Saved on this computer only — run update-sales-nontax.sql in Supabase so the whole team gets it', true); else await loadClientRules(c.id).catch(() => {});
     }
-    let res = SALESIN.read(sheets, { month: grMonth, drafts: false, nt: ntMode || 'leave' });
+    let res = SALESIN.read(sheets, { month: grMonth, drafts: false, nt: ntMode || 'leave', gstin: c.gstin });
     if (res.skipped.draft && res.skipped.draft.n && confirm(`${res.skipped.draft.n} line(s) are DRAFT invoices (taxable ${gst$(res.skipped.draft.amt)}) — not yet issued.\n\nOK = include them\nCancel = leave them out`))
-      res = SALESIN.read(sheets, { month: grMonth, drafts: true, nt: ntMode || 'leave' });
+      res = SALESIN.read(sheets, { month: grMonth, drafts: true, nt: ntMode || 'leave', gstin: c.gstin });
     if (!res.lines.length && res.skipped.month && res.skipped.month.n && confirm(`All ${res.skipped.month.n} lines are dated outside ${mLabel}. Load them anyway?`))
-      res = SALESIN.read(sheets, { drafts: res.skipped.draft ? res.skipped.draft.n === 0 : true, nt: ntMode || 'leave' });
+      res = SALESIN.read(sheets, { drafts: res.skipped.draft ? res.skipped.draft.n === 0 : true, nt: ntMode || 'leave', gstin: c.gstin });
     if (!res.lines.length) { toast(res.error || 'No sales lines found in this file', true); return false; }
     if (f.src === 'tally') res.lines.forEach(l => { l.src = 'tally'; });
     if (f.items && f.items.size) res.lines = SALESIN.splitByItems(res.lines, f.items);   // v132: HSN, quantity and unit from Tally stock items   // v128: Tally vouchers carry no HSN / original invoice no — like portal lines
@@ -8081,6 +8081,7 @@ VIEWS.gst = async v => {
       res.skipped.draft && res.skipped.draft.n ? `${res.skipped.draft.n} draft line(s) — ${gst$(res.skipped.draft.amt)}` : '',
       res.skipped.void && res.skipped.void.n ? `${res.skipped.void.n} void line(s)` : '',
       res.skipped.month && res.skipped.month.n ? `${res.skipped.month.n} line(s) of other months — ${gst$(res.skipped.month.amt)}` : '',
+      ...((res.skipped.other || []).map(x => 'Sheet ' + x)),   // v166
       ...RS.hits.map(h => `${h.n} line(s) by client rule: ${RULES.describe(h.r)} — ${gst$(h.amt)}`)].filter(Boolean);
     const diff = Math.abs(tax - res.fileTax);
     if (!confirm(`${f.name} — ${res.source}\n\n${C.length} lines: ${Object.entries(tab).map(([k, v]) => `${k} ${v}`).join(' · ')}\nTaxable value: ${gst$(taxable)}${nilAmt ? `\nNil / exempt / non-GST: ${gst$(nilAmt)}` : ''}\nGST worked out: ${gst$(tax)} · GST in file: ${gst$(res.fileTax)}${diff > 1 ? '  ⚠ check' : '  ✓'}`
@@ -9318,7 +9319,50 @@ const SALESIN = (() => {
     skipped.month.amt = r2(skipped.month.amt);
     return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: `Sales register — one column per GST rate (${A.map(a => a.rate + '%').join(', ')})${nCN ? ` · ${nCN} with minus amounts read as credit notes` : ''}` };
   }
+  // ---- v166: one invoice per sheet (the client's own invoice print layout: "Bill To", "Invoice 084", "Date: 28.11.2026", "Sub Total", "CGST 9%", "SGST 9%", "Net Total") ----
+  const IS_TXT = v => String(v ?? '').trim();
+  function invSheet(rows) {
+    const R = rows || [], T = R.slice(0, 80).map(r => (r || []).map(IS_TXT).join(' ¦ ')).join('\n');
+    return /\bbill\s*to\b/i.test(T) && /\binvoice\s*(?:no\.?|number|#)?\s*[:\-]?\s*[A-Za-z0-9]*\d/i.test(T) && /\b(sub\s*total|taxable\s*value|net\s*total|grand\s*total)\b/i.test(T);
+  }
+  function fromInvoiceSheets(sheets, opts = {}) {
+    const own = String(opts.gstin || '').toUpperCase(), lines = [], skipped = { month: { n: 0, amt: 0 }, other: [] }; let fileTax = 0;
+    const lastNum = r => { const v = [...(r || [])].reverse().find(x => typeof x === 'number' || (/^-?[\d,]+(\.\d+)?$/.test(IS_TXT(x)) && IS_TXT(x) !== '')); return v == null ? null : n(v); };
+    for (const sh of sheets) {
+      const R = sh.rows || []; if (!invSheet(R)) continue;
+      const cells = R.map(r => (r || []).map(IS_TXT));
+      let no = '', d = '', buyer = '', g = '', gRaw = '', sac = '', sub = null, tot = null, ig = 0, cg = 0, sg = 0, pc = 0, bt = -1;
+      cells.forEach((r, i) => r.forEach(v => {
+        if (!v) return;
+        let m;
+        if (!no && (m = v.match(/^invoice\s*(?:no\.?|number|#)?\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9\/\-]*)\s*$/i)) && /\d/.test(m[1])) no = m[1];
+        if (!d && (m = v.match(/(?:^|\b)(?:invoice\s*)?date\s*[:\-]?\s*(\d{1,2})[.\/\-](\d{1,2})[.\/\-](\d{2,4})/i))) d = `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+        if (/^bill\s*to\b/i.test(v) && bt < 0) bt = i;
+        if ((m = v.match(/\bGSTIN\s*(?:no\.?)?\s*[:\-]?\s*([0-9A-Z]{10,16})/i))) { const x = m[1].toUpperCase(); if (x !== own && !gRaw) gRaw = x; }
+        if (!sac && (m = v.match(/\b(?:SAC|HSN)(?:\s*code)?\s*[:\-]?\s*(\d{4,8})/i))) sac = m[1];
+      }));
+      if (bt >= 0) { const near = cells.slice(bt, bt + 4).map(r => r.find(v => v && !/^bill\s*to/i.test(v)) || '').filter(Boolean);
+        buyer = (near.find(v => /^m\/?s\.?/i.test(v)) || near[0] || '').replace(/^m\/?s\.?\s*/i, '').replace(/[,\s]+$/, '').trim(); }
+      g = /^\d{2}[A-Z0-9]{13}$/.test(gRaw) ? gRaw : gRaw;   // an invalid GSTIN is kept as typed — the GSTR-1 check flags it
+      cells.forEach((r, i) => { const lab = r.find(v => v && /[A-Za-z]/.test(v)) || '', a = lastNum(R[i]); if (a == null) return;
+        if (/^sub\s*total\b|^taxable\s*(value|amount)\b/i.test(lab)) sub = a;
+        else if (/^total\b/i.test(lab) && sub == null) tot = a;
+        else if (/^igst\b/i.test(lab)) { ig += a; const p = lab.match(/(\d+(?:\.\d+)?)\s*%/); if (p) pc += +p[1]; }
+        else if (/^cgst\b/i.test(lab)) { cg += a; const p = lab.match(/(\d+(?:\.\d+)?)\s*%/); if (p) pc += +p[1]; }
+        else if (/^(sgst|utgst)\b/i.test(lab)) { sg += a; const p = lab.match(/(\d+(?:\.\d+)?)\s*%/); if (p) pc += +p[1]; } });
+      const t = r2(sub != null ? sub : tot != null ? tot : 0), tax = r2(ig + cg + sg);
+      if (!t) { skipped.other.push(`${sh.name}: no taxable value`); continue; }
+      if (!no || /^0+$/.test(no)) { skipped.other.push(`${sh.name}: no invoice number`); continue; }
+      if (opts.month && d && d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += t; skipped.other.push(`${sh.name}: invoice ${no} dated ${d.split('-').reverse().join('-')}`); continue; }
+      const o = { d, no, ty: 'Invoice', name: buyer, tx: t, rate: nearRate(pc || (t ? tax / t * 100 : 0)) };
+      if (g) o.gstin = g; if (sac) o.hsn = sac;
+      fileTax += tax; lines.push(o);
+    }
+    skipped.month.amt = r2(skipped.month.amt);
+    return { lines, skipped, fileTax: r2(fileTax), source: `Invoices — one per sheet (${lines.length} of ${sheets.filter(s => invSheet(s.rows)).length} sheets)` };
+  }
   function read(sheets, opts) {
+    if (sheets.filter(s => invSheet(s.rows)).length >= Math.max(1, Math.ceil(sheets.filter(s => (s.rows || []).length > 5).length / 2))) { const x = fromInvoiceSheets(sheets, opts); if (x.lines.length || x.skipped.month.n) return x; }   // v166
     { const rs = rateSheet(sheets); if (rs && !sheets.some(s => isZoho(s.rows || []))) { const x = fromRateCols(rs, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v157
     const z = sheets.find(s => isZoho(s.rows || []));
     if (z) return fromZoho(z.rows, opts);
@@ -9326,7 +9370,7 @@ const SALESIN = (() => {
     const ls = lineSheet(sheets); if (ls) { const lr = fromLines(ls, opts); if (lr.lines.length || lr.skipped.month.n) return lr; }   // v141
     return fromRegister((sheets[0] || {}).rows || [], opts);
   }
-  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, read };
+  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, invSheet, fromInvoiceSheets, read };
 })();
 
 /* =====================================================================
@@ -10528,7 +10572,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v165';
+const APP_VER = 'jlr-shell-v166';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
