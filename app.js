@@ -6823,6 +6823,25 @@ async function readSheets(file) {
   const wb = /\.csv$/i.test(file.name) ? X.read(await file.text(), { type: 'string', raw: false }) : X.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', cellDates: false });
   return wb.SheetNames.map(n => { trimSheet(X, wb.Sheets[n]); return { name: n, rows: X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }; });
 }
+// v165: a copy of the file the client sent (as received) — kept with the month for the workings Excel. Trimmed: up to 4 sheets × 3,000 rows, ~40,000 cells, empty columns dropped
+function rawSnap(file, sheets) {
+  const out = []; let cells = 0;
+  for (const sh of sheets) {
+    if (out.length >= 4 || cells > 40000) break;
+    const rows = []; for (const r0 of (sh.rows || [])) { if (rows.length >= 3000 || cells > 40000) break;
+      const r = (r0 || []).map(v => v instanceof Date ? iso(v) : v == null ? '' : typeof v === 'string' && v.length > 200 ? v.slice(0, 200) + '…' : v); let e = r.length; while (e > 0 && (r[e - 1] === '' || r[e - 1] == null)) e--;
+      if (!e) { if (rows.length) rows.push([]); continue; } rows.push(r.slice(0, e)); cells += e; }
+    while (rows.length && !rows[rows.length - 1].length) rows.pop();
+    { const w = Math.max(0, ...rows.map(x => x.length)), keep = [];   // columns with nothing below the heading (e.g. most of Zoho's 170 columns) are dropped — keeps the copy small
+      for (let k = 0; k < w; k++) if (rows.filter(x => x[k] !== '' && x[k] != null).length > 1) keep.push(k);
+      if (keep.length < w) rows.forEach((x, i) => { rows[i] = keep.map(k => x[k] ?? ''); let e = rows[i].length; while (e > 0 && rows[i][e - 1] === '') e--; rows[i].length = e; }); }
+    { const hi = rows.findIndex(x => x.filter(v => typeof v === 'string' && v.trim()).length >= 3), H = hi >= 0 ? rows[hi] : [];   // Excel date numbers under a "Date" heading → dd-mm-yyyy
+      const dc = H.map((v, k) => /date|dt\b/i.test(String(v)) ? k : -1).filter(k => k >= 0);
+      if (dc.length) rows.forEach((x, i) => { if (i <= hi) return; dc.forEach(k => { const v = x[k]; if (typeof v === 'number' && v > 20000 && v < 80000) { const d = new Date(Math.round((v - 25569) * 86400000)); x[k] = `${pad(d.getUTCDate())}-${pad(d.getUTCMonth() + 1)}-${d.getUTCFullYear()}`; } }); }); }
+    if (rows.length >= 2) out.push({ name: sh.name, rows, cut: (sh.rows || []).length > rows.length });
+  }
+  return out.length ? { file: file.name, at: new Date().toISOString(), sheets: out } : null;
+}
 // v72: a sheet whose range runs to row 4,46,465 because a formula was copied down — read only up to the last row with real data
 function trimSheet(X, ws) {
   if (!ws || !ws['!ref']) return; const R = X.utils.decode_range(ws['!ref']); if (R.e.r < 5000) return;
@@ -8073,6 +8092,7 @@ VIEWS.gst = async v => {
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));   // v70: the upload can be undone in GSTR-1 entry
     cur.sales = res.lines.map(x => ({ ...x })); cur.dirty = true; cur.last = G1U.snap(cur); cur.up = res.lines.map(x => ({ no: x.no, name: x.name, nil: x.nil || '', exp: x.exp || '' })); g1Drafts[key] = cur;
     grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
+    { const snap = rawSnap(f, sheets); if (snap) save({ reco: { ...(row.reco || {}), salesRaw: snap } }).catch(e0 => console.warn(e0)); }   // v165: for the "Sales Register (as received)" sheet
     toast(`${C.length} lines loaded into GSTR-1 entry — check, then Save`); return true;
   }
   // v149: the client's own invoices read by the bill reader → added to the GSTR-1 entry (unsaved), like an upload
@@ -8103,6 +8123,7 @@ VIEWS.gst = async v => {
     const nN = new Set(notes.map(l => l.ty + '|' + l.no)).size;
     if (!confirm(`${f.name}: ${nN} note(s) dated in ${monthLabel(grMonth)} (${notes.length} line(s), taxable ${gst$(notes.reduce((a, l) => a + (+l.tx || 0), 0))}).${inv ? `\n${inv} invoice line(s) in the file are NOT added — upload the sales register for those.` : ''}${res.skipped.month && res.skipped.month.n ? `\n${res.skipped.month.n} line(s) from other months are left out.` : ''}\n\nAdd them to the GSTR-1 entry? (Notes already there are skipped.)`)) return;
     await billsToSales(notes.map(l => ({ ...l })), 'credit / debit note line(s)');
+    { const snap = rawSnap(f, sheets); if (snap) save({ reco: { ...(row.reco || {}), notesRaw: snap } }).catch(e0 => console.warn(e0)); }   // v165
   }
   // v162: mark sales rows (type|number list) "Leave out of GSTR-1" — or report them again — in the GSTR-1 entry (unsaved, with undo)
   function einvMark(list, out) {
@@ -10208,6 +10229,32 @@ async function fillGstWorkings(XP, templateBytes, data) {
       [9, 10, 12, 8, 7, 12, 15, 12, 12, 12, 9, 12, 15, 13, 15, 12].forEach((w, k) => hs.column(k + 1).width(w));
     }
   }
+  // ---------- v165: "Sales Register (as received)" — the client's own sales register / credit-note file, as uploaded, month by month ----------
+  {
+    const RM = [...data.months].sort((a, b) => a.period.localeCompare(b.period)).filter(m => (m.reco || {}).salesRaw || (m.reco || {}).notesRaw);
+    if (RM.length) {
+      const g1s = wb.sheet('GSTR-1'), th = g1s ? g1s.cell('C2')._styleId : undefined, hd = g1s ? g1s.cell('A1')._styleId : undefined;
+      const pos = g1s ? wb.sheets().indexOf(g1s) + 1 : undefined;
+      const sr = wb.addSheet(wb.sheet('Sales Register (Tally)') ? 'Sales Register (client)' : 'Sales Register (as received)', pos);
+      sr.cell('A1').value(`Sales register as received from the client · ${data.client.name} · FY ${data.fy}`); if (hd !== undefined) sr.cell('A1')._styleId = hd;
+      sr.cell('A2').value('Exactly as uploaded in GST review (each month: the file, then its rows). The GSTR-1 sheet has the lines as read into the GSTR-1 entry.');
+      let r = 4, wMax = 0;
+      for (const m of RM) {
+        const mName = GW_MONTHS[mIdx(m.period)];
+        for (const [lbl, S] of [['Sales register', m.reco.salesRaw], ['Credit / debit notes', m.reco.notesRaw]]) {
+          if (!S) continue;
+          for (const sh of S.sheets || []) {
+            const t = sr.cell(r, 1); t.value(`${mName} · ${lbl} · ${S.file}${(S.sheets || []).length > 1 ? ` · sheet “${sh.name}”` : ''} · uploaded ${fmtDate(String(S.at || '').slice(0, 10))}${sh.cut ? ' · (cut to the first 3,000 rows)' : ''}`); if (hd !== undefined) t._styleId = hd; r++;
+            const rows = (sh.rows || []).map(x => x.map(v => v === '' || v == null ? undefined : typeof v === 'string' && v.length > 32000 ? v.slice(0, 32000) : v));
+            if (rows.length) { const w = Math.max(...rows.map(x => x.length), 1); wMax = Math.max(wMax, w); sr.cell(r, 1).value(rows.map(x => { const y = x.slice(); while (y.length < w) y.push(undefined); return y; }));
+              if (th !== undefined) for (let k = 1; k <= (rows[0] || []).length; k++) sr.cell(r, k)._styleId = th; r += rows.length; }
+            r += 2;
+          }
+        }
+      }
+      for (let k = 1; k <= Math.min(wMax, 60); k++) sr.column(k).width(14);
+    }
+  }
 
   // Excel recalculates every formula when the file is opened
   const calc = wb._node.children.find(c => c.name === 'calcPr');
@@ -10481,7 +10528,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v164';
+const APP_VER = 'jlr-shell-v165';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
