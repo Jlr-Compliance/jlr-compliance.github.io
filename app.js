@@ -7044,8 +7044,8 @@ VIEWS.gst = async v => {
     const tickRow = (key, label) => { const t = (row.reco || {})[key]; return `<label class="check small"><input type="checkbox" data-tick="${key}" ${t ? 'checked' : ''}> ${label}${t ? ` <span class="muted">· ${esc(profName(t.by) || '')} ${dt(t.at)}</span>` : ''}</label>`; };
     const whoFiles = k => { const tk = taskOf(k); return tk && tk.status !== 'Filed' ? `<label class="small">Who files<select data-readyby="${tk.id}">${READY_BY.map(([v, l]) => `<option value="${v}" ${(tk.ready_by || 'us') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''; };
     const g1D = g1Drafts[c.id + '|' + period], g1n = (g1D && g1D.dirty ? g1D.sales : ((row.g1 || {}).sales || [])).filter(x => Object.keys(x).length).length;   // v143
-    const salesChip = !S && g1n ? `<div class="grc ok"><span class="grc-i" aria-hidden="true">✓</span><div class="grc-b"><b>Sales register</b><small>${g1n} rows in the GSTR-1 entry${g1D && g1D.dirty ? ' — <b class="late">not saved yet: press Save</b>' : ''}</small></div><div class="grc-a"><button class="btn sm" data-up="sales">Replace</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button></div></div>`
-      : chip('sales', 'Sales register', S, S ? `${S.rows.length} docs · tax ${gst$(gTax(sm.out))}` : '', `<button class="btn sm" data-up="sales">${S ? 'Replace' : 'Upload'}</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button><button class="link small" data-tpl="sales">Template</button>`);
+    const salesChip = !S && g1n ? `<div class="grc ok"><span class="grc-i" aria-hidden="true">✓</span><div class="grc-b"><b>Sales register</b><small>${g1n} rows in the GSTR-1 entry${g1D && g1D.dirty ? ' — <b class="late">not saved yet: press Save</b>' : ''}</small></div><div class="grc-a"><button class="btn sm" data-up="sales">Replace</button><button class="btn sm" data-addcn title="Add this month's credit / debit notes from a separate file (e.g. a credit-note dump of all months) to the GSTR-1 entry — only notes dated in this month are taken, notes already there are skipped">+ Credit notes</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button></div></div>`
+      : chip('sales', 'Sales register', S, S ? `${S.rows.length} docs · tax ${gst$(gTax(sm.out))}` : '', `<button class="btn sm" data-up="sales">${S ? 'Replace' : 'Upload'}</button>${S ? '<button class="btn sm" data-addcn title="Add this month\'s credit / debit notes from a separate file (e.g. a credit-note dump of all months) to the GSTR-1 entry — only notes dated in this month are taken, notes already there are skipped">+ Credit notes</button>' : ''}<button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button><button class="link small" data-tpl="sales">Template</button>`);
     const g1fChip = chip('gstr1', 'GSTR-1 filed figures', G1f, G1f ? (G1f.source === 'working' ? 'copied from our working' : /^(api|portal)$/.test(G1f.source) ? 'from portal' : 'typed in') + ` · tax ${gst$(gTax(G1f))}` : '', `<button class="btn sm" data-portal-api="g1">Fetch</button>${S || row.g1 ? '<button class="btn sm" data-g1copy>Same as working</button>' : ''}<button class="link small" data-ent="gstr1">Type in</button>`);
     const g3fChip = chip('gstr3b', 'GSTR-3B filed figures', G3, G3 ? `cash ${gst$(gTax(G3.cash))} · ITC ${gst$(gTax(G3.itc_net))}` : '', `<button class="btn sm" data-portal-api>Fetch</button><button class="link small" data-ent="gstr3b">Type in</button>`);
     let content = '', checkLbl = '';
@@ -8076,18 +8076,33 @@ VIEWS.gst = async v => {
     toast(`${C.length} lines loaded into GSTR-1 entry — check, then Save`); return true;
   }
   // v149: the client's own invoices read by the bill reader → added to the GSTR-1 entry (unsaved), like an upload
-  async function billsToSales(lines) {
-    for (const l of lines) if (l.cur && +l.fam && l.d) { const x = await FBIL.rate(l.cur, l.d).catch(() => null); if (x) { l.fx = x.rate; l.fxd = x.date; l.tx = GR.r2(+l.fam * x.rate); } else delete l.tx; }   // v150: no rate → taxable left blank (not the foreign amount)
+  async function billsToSales(lines, lbl) {
+    for (const l of lines) if (l.cur && +l.fam && l.d && !+l.fx) { const x = await FBIL.rate(l.cur, l.d).catch(() => null); if (x) { l.fx = x.rate; l.fxd = x.date; l.tx = GR.r2(+l.fam * x.rate); } else delete l.tx; }   // v150: no rate → taxable left blank (not the foreign amount)
     const key = c.id + '|' + period, g = row.g1 || {};
     const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
     const kOf = r => (r.ty || 'Invoice') + '|' + GR.normInv(r.no), have = new Set(cur.sales.filter(r => r.no).map(kOf));
     const add = lines.filter(l => !have.has(kOf(l))), dup = lines.length - add.length;
-    if (!add.length) { toast(`All ${lines.length} invoice(s) are already in GSTR-1 entry`, true); return 0; }
+    if (!add.length) { toast(`All ${lines.length} ${lbl || 'invoice(s)'} are already in GSTR-1 entry`, true); return 0; }
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
     cur.sales = [...cur.sales.filter(r => Object.keys(r).length), ...add.map(x => ({ ...x }))]; cur.dirty = true; cur.last = G1U.snap(cur); g1Drafts[key] = cur;
     grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
-    toast(`${add.length} invoice(s) added to GSTR-1 entry${dup ? ` · ${dup} already there` : ''} — check the rows, then Save`); return add.length;
+    toast(`${add.length} ${lbl || 'invoice(s)'} added to GSTR-1 entry${dup ? ` · ${dup} already there` : ''} — check the rows, then Save`); return add.length;
+  }
+  // v163: credit / debit notes sent separately (often a dump of every month) → this month's notes added to the GSTR-1 entry
+  async function addNotes() {
+    const f = await pickFile('.xlsx,.xls,.csv'); if (!f) return;
+    let sheets; try { sheets = await readSheets(f); } catch (e) { toast('Could not read the file: ' + friendly(e), true); return; }
+    const res = SALESIN.read(sheets, { month: grMonth, drafts: false, nt: 'leave' });
+    const notes = res.lines.filter(l => l.ty && l.ty !== 'Invoice'), inv = res.lines.length - notes.length;
+    if (!notes.length) {
+      const all = SALESIN.read(sheets, { month: '', drafts: false, nt: 'leave' }).lines.filter(l => l.ty && l.ty !== 'Invoice' && l.d).sort((a, b) => a.d < b.d ? -1 : 1), last = all[all.length - 1];
+      toast(all.length ? `No credit / debit notes dated in ${monthLabel(grMonth)} in this file — it has ${new Set(all.map(l => l.no)).size} note(s) from other months; the latest is ${last.no} of ${fmtDate(last.d)}. Nothing added.` : 'No credit / debit notes found in this file (a Zoho credit-note export, or a register with a document type / credit note column, is needed).', true);
+      return;
+    }
+    const nN = new Set(notes.map(l => l.ty + '|' + l.no)).size;
+    if (!confirm(`${f.name}: ${nN} note(s) dated in ${monthLabel(grMonth)} (${notes.length} line(s), taxable ${gst$(notes.reduce((a, l) => a + (+l.tx || 0), 0))}).${inv ? `\n${inv} invoice line(s) in the file are NOT added — upload the sales register for those.` : ''}${res.skipped.month && res.skipped.month.n ? `\n${res.skipped.month.n} line(s) from other months are left out.` : ''}\n\nAdd them to the GSTR-1 entry? (Notes already there are skipped.)`)) return;
+    await billsToSales(notes.map(l => ({ ...l })), 'credit / debit note line(s)');
   }
   // v162: mark sales rows (type|number list) "Leave out of GSTR-1" — or report them again — in the GSTR-1 entry (unsaved, with undo)
   function einvMark(list, out) {
@@ -8278,6 +8293,7 @@ VIEWS.gst = async v => {
     if (d.step && d.sv) setStep(d.step, d.sv);
     if ('rules' in d) rulesDialog(c, () => render());
     if (d.up) upload(d.up);
+    if ('addcn' in d) addNotes().catch(err => toast(friendly(err), true));   // v163
     if (d.bills != null) { const fs = await pickFiles('.pdf,image/*'); if (fs.length) readBillsDialog({ c, month: grMonth, files: fs, getRow: () => row, save, toSales: billsToSales }).catch(err => toast(friendly(err), true)); }
     if (d.ent) enterFigures(d.ent);
     if (d.tpl) template(d.tpl);
@@ -10465,7 +10481,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v162';
+const APP_VER = 'jlr-shell-v163';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
