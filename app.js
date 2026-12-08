@@ -8089,6 +8089,19 @@ VIEWS.gst = async v => {
     grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
     toast(`${add.length} invoice(s) added to GSTR-1 entry${dup ? ` · ${dup} already there` : ''} — check the rows, then Save`); return add.length;
   }
+  // v162: mark sales rows (type|number list) "Leave out of GSTR-1" — or report them again — in the GSTR-1 entry (unsaved, with undo)
+  function einvMark(list, out) {
+    const key = c.id + '|' + period, g = row.g1 || {};
+    if (!(g.sales || []).length && !g1Drafts[key]) { toast('Save the GSTR-1 entry first — this works on its rows', true); return; }
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
+    G1U.init(cur);
+    const want = new Set(list.split('~').filter(Boolean).map(s => { const [ty, ...no] = s.split('|'); return ty + '|' + GR.normInv(no.join('|')); }));
+    clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
+    let n = 0; cur.sales.forEach(r => { if (!r.no || !want.has((r.ty || 'Invoice') + '|' + GR.normInv(r.no))) return; if (out) r.out = 'Yes'; else delete r.out; n++; });
+    if (!n) { cur.hist.pop(); toast('Those documents are not in the GSTR-1 entry', true); return; }
+    cur.dirty = true; cur.last = G1U.snap(cur); g1Drafts[key] = cur; render();
+    toast(`${n} row${n > 1 ? 's' : ''} ${out ? 'left out of' : 'reported in'} GSTR-1 — press Save in GSTR-1 entry to keep it`);
+  }
   function enterFigures(kind) {
     const cur = row[kind] || {}, f = (pre, o = {}) => ['t', 'ig', 'cg', 'sg', 'cs'].filter(k => pre !== 'x' || k !== 't').map(k => `<label>${{ t: 'Taxable value', ig: 'IGST', cg: 'CGST', sg: 'SGST', cs: 'Cess' }[k]}<input type="number" step="0.01" name="${pre}_${k}" value="${o[k] ?? ''}"></label>`).join('');
     const body = kind === 'gstr3b'
@@ -8157,29 +8170,33 @@ VIEWS.gst = async v => {
     toast(`E-invoices from the portal: ${e.n} B2B invoice(s) with IRN (read ${when}). Credit notes and exports are not in this list — upload the e-invoice Excel to check those.`);
   }
   const EINV_TIP = { amt: 'Taxable or tax differs — correct the sales register / GSTR-1 entry, or the e-invoice (credit / debit note)', gst: 'Customer GSTIN differs — check which is right; GSTR-1 shows the e-invoice GSTIN',
+    out: 'You chose to leave these out of GSTR-1 — they are not in the summary, the GSTR-1 JSON, the workings Excel or the draft GSTR-3B. “Report” puts a document back. Press Save in GSTR-1 entry after a change.',
+    noEinv: 'No e-invoice found — generate the IRN, or check the number / month. If the IRN was cancelled and the supply did not happen, choose “Leave out”; if it stands, keep “Reported” — it goes into the GSTR-1 JSON (B2B) as usual.',
     cxl: 'Invoice with no e-invoice, reversed in full by a credit note in the books (the note’s original invoice no). If the IRN was cancelled, leave BOTH the invoice and the credit note out of GSTR-1 — delete the two rows in GSTR-1 entry (× at the end of each row), then Save. If the invoice still stands, generate the e-invoices.',
     tbl: 'E-invoice issued, but the sales row is in B2C / nil-rated — mark it Export (with / without payment) or SEZ, or add the customer GSTIN, in step 2 · Workings, then Save',
-    noBook: 'E-invoice issued but not in the sales register — add it, or check with the client (cancel only within 24 h of IRN)', noEinv: 'No e-invoice found — generate the IRN, or check the number / month', cnl: 'IRN cancelled but still in the sales register — remove it or issue a new e-invoice', ok: '' };
+    noBook: 'E-invoice issued but not in the sales register — add it, or check with the client (cancel only within 24 h of IRN)', cnl: 'IRN cancelled but still in the sales register — remove it or issue a new e-invoice', ok: '' };
   const einvBooks = ev => { const D0 = g1Drafts[c.id + '|' + period], src = D0 && D0.dirty ? { ...row, g1: { ...(row.g1 || {}), sales: D0.sales } } : row, B = { ...EINV.books(src, c), draft: !!(D0 && D0.dirty) };   /* v143: unsaved GSTR-1 entry counts too */ return ev && ev.only === 'B2B' ? { ...B, rows: B.rows.map(b => b.ty === 'Invoice' && ['B2B', 'SEZ'].includes(b.tb) ? b : { ...b, opt: true }), only: true } : B; };   /* v147: portal list — exports / notes still matched when the portal has them, never flagged "No e-invoice" */
   function einvPanel(ev) {
     const B = einvBooks(ev);
     if (!B.rows.length) return '<p class="muted small" style="margin:8px 0 0">Upload the sales register (or save the GSTR-1 entry) to compare it with the e-invoices document by document.</p>';
     const R = EINV.compare(ev.rows, B.rows), K = Object.keys(EINV.ST);
     if (!K.includes(grEinvF)) grEinvF = K.find(k => k !== 'ok' && R.cnt[k]) || 'ok';
-    const bad = K.filter(k => k !== 'ok').reduce((a, k) => a + R.cnt[k], 0), L = R.list.filter(x => x.st === grEinvF);
+    const bad = K.filter(k => k !== 'ok' && k !== 'out').reduce((a, k) => a + R.cnt[k], 0), L = R.list.filter(x => x.st === grEinvF);
+    const DEC = ['noEinv', 'cxl', 'amt', 'gst', 'out'].includes(grEinvF) && L.some(x => x.b);   // v162: choose per document — report in GSTR-1 or leave out
+    const docsOf = x => [x.b, ...(x.cn || [])].filter(Boolean).map(b => b.ty + '|' + b.no).join('~');
     const sh = t => t === 'Invoice' ? 'Inv' : t === 'Credit Note' ? 'CN' : 'DN', dd = s => s ? fmtDate(s).slice(0, 6) : '';
     const cell = (b, e, k) => { const bv = b ? b[k] : null, evv = e ? e[k] : null, diff = bv != null && evv != null && Math.abs(bv - evv) > 1;
       return `<td class="num">${bv != null ? gst$(bv) : '—'}</td><td class="num ${diff ? 'late' : ''}">${evv != null ? gst$(evv) : '—'}</td>`; };
     return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}
       <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.filter(b => b.need !== false && !b.opt).length} ${B.only ? 'B2B / SEZ invoices — from the portal list; exports and notes are matched when the portal list has them' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
       <div class="rc-f" role="tablist">${K.map(k => `<button role="tab" aria-selected="${grEinvF === k}" class="rc-fb ${grEinvF === k ? 'on' : ''}" data-einvf="${k}">${EINV.ST[k]} · ${R.cnt[k]}</button>`).join('')}
-        <span class="spacer"></span><button class="btn sm" data-einvxl>Download Excel</button></div>
+        <span class="spacer"></span>${DEC && grEinvF !== 'out' ? `<button class="btn sm" data-einvout="${esc(L.filter(x => x.b).map(docsOf).join('~'))}" title="Leave every document in this list out of GSTR-1 (summary, JSON, Excel, draft 3B)">Leave all ${L.filter(x => x.b).length} out of GSTR-1</button>` : ''}${DEC && grEinvF === 'out' ? `<button class="btn sm" data-einvin="${esc(L.filter(x => x.b).map(docsOf).join('~'))}">Report all ${L.length} in GSTR-1 again</button>` : ''}<button class="btn sm" data-einvxl>Download Excel</button></div>
       ${EINV_TIP[grEinvF] ? `<p class="muted small" style="margin:0 0 6px">${EINV_TIP[grEinvF]}</p>` : ''}
-      ${L.length ? `<div class="table-wrap"><table class="small"><thead><tr><th>Document</th><th>Customer</th><th>GSTIN (books / e-invoice)</th><th class="num">Taxable · books</th><th class="num">e-invoice</th><th class="num">Tax · books</th><th class="num">e-invoice</th></tr></thead><tbody>
+      ${L.length ? `<div class="table-wrap"><table class="small"><thead><tr><th>Document</th><th>Customer</th><th>GSTIN (books / e-invoice)</th><th class="num">Taxable · books</th><th class="num">e-invoice</th><th class="num">Tax · books</th><th class="num">e-invoice</th>${DEC ? '<th>GSTR-1</th>' : ''}</tr></thead><tbody>
         ${L.slice(0, 300).map(x => { const d = x.b || x.e, g1 = x.b ? x.b.g : '', g2 = x.e ? x.e.g : '';
           return `<tr><td>${sh(d.ty)} <b>${esc(d.no)}</b><div class="muted tiny">${dd((x.b || {}).d || (x.e || {}).d)}${x.e && x.e.irn ? ` · IRN …${esc(x.e.irn.slice(-8))}` : ''}${x.st === 'cxl' ? ` · <span class="late">reversed by ${x.cn.map(c => `${esc(c.no)} (${gst$(c.tx)})`).join(', ')}</span>` : ''}${x.st === 'tbl' ? ` · <span class="late">books: ${esc({ B2CS: 'B2C (others)', B2CL: 'B2C (large)', NIL: 'nil / exempt', CDNUR: 'note, unregistered' }[x.b.tb] || x.b.tb)}</span>` : ''}</div></td>
             <td class="wrap">${esc((x.b && x.b.nm) || (x.e && x.e.nm) || '—')}</td>
-            <td class="tiny">${esc(g1 || '—')}${g2 && g2 !== g1 ? `<div class="${g1 ? 'late' : ''}">${esc(g2)}</div>` : ''}</td>${cell(x.b, x.e, 'tx')}${cell(x.b, x.e, 'tax')}</tr>`; }).join('')}
+            <td class="tiny">${esc(g1 || '—')}${g2 && g2 !== g1 ? `<div class="${g1 ? 'late' : ''}">${esc(g2)}</div>` : ''}</td>${cell(x.b, x.e, 'tx')}${cell(x.b, x.e, 'tax')}${DEC ? `<td class="nowrap">${!x.b ? '' : x.st === 'out' ? `<span class="muted small">Left out</span> <button class="link small" data-einvin="${esc(docsOf(x))}">Report</button>` : `<span class="small ok-t">Reported</span> <button class="link small" data-einvout="${esc(docsOf(x))}" title="${x.cn ? 'Leave the invoice and its credit note out of GSTR-1' : 'Leave this document out of GSTR-1'}">Leave out</button>`}</td>` : ''}</tr>`; }).join('')}
         </tbody></table></div>${L.length > 300 ? `<p class="muted small">Showing 300 of ${L.length} — download the Excel for all.</p>` : ''}` : '<div class="empty small">Nothing here.</div>'}
     </div>`;
   }
@@ -8250,6 +8267,7 @@ VIEWS.gst = async v => {
     if ('einvup' in d) { b.disabled = true; try { await einvUpload(); } catch (err) { toast(friendly(err), true); } finally { b.disabled = false; } return; }
     if (d.einvf) { grEinvF = d.einvf; render(); return; }
     if ('einvxl' in d) { einvExcel().catch(err => toast(friendly(err), true)); return; }
+    if (d.einvout != null || d.einvin != null) { einvMark(String(d.einvout ?? d.einvin), d.einvout != null); return; }   // v162
     if ('einvclr' in d) { if (!confirm('Remove the e-invoice data for this month?')) return; const reco = { ...(row.reco || {}) }; delete reco.einv; await save({ reco }).catch(err => toast(friendly(err), true)); return; }
     if ('g1jsondl' in d) { g1JsonDownload(); return; }
     if ('g3send' in d) { b.disabled = true; try { await g3SendToAddon(); } finally { b.disabled = false; } return; }
@@ -8601,7 +8619,8 @@ const G1 = (() => {
     ['qty', 'Qty', 'num', 64], ['uqc', 'Unit', 'uqc', 72], ['tx', 'Taxable value', 'num', 104], ['rate', 'GST %', RATES, 64], ['cess', 'Cess', 'num', 72],
     ['nil', 'Nil / Exempt / Non-GST', NIL, 110], ['exp', 'Export / SEZ', EXPSEZ, 150], ['rc', 'Reverse charge', ['Yes'], 70], ['eco', 'E-com operator GSTIN', 'gstin', 150],
     ['ono', 'Original invoice no (notes)', 'text', 120], ['odt', 'Original date', 'date', 118],
-    ['cur', 'Currency (export)', FX_CUR, 80], ['fam', 'Amount in currency', 'num', 110], ['fx', 'Exchange rate ₹ (RBI / FBIL)', 'num', 110]];   // v150: taxable = amount × rate
+    ['cur', 'Currency (export)', FX_CUR, 80], ['fam', 'Amount in currency', 'num', 110], ['fx', 'Exchange rate ₹ (RBI / FBIL)', 'num', 110],
+    ['out', 'Leave out of GSTR-1', ['', 'Yes'], 90]];   // v162: e.g. IRN cancelled / missing — kept in the list, not reported   // v150: taxable = amount × rate
   const SALES_T = SALES.slice(0, 18);   // the Excel template has only these input columns (then formulas)
   const AMEND = [['ty', 'Document type', DOCTYPES, 108], ['ono', 'Original no', 'text', 110], ['odt', 'Original date', 'date', 118], ['omon', 'Original month (e.g. Aug-2026)', 'text', 110],
     ['no', 'Revised no', 'text', 110], ['d', 'Revised date', 'date', 118], ['name', 'Customer name', 'text', 170], ['gstin', 'Customer GSTIN', 'gstin', 150],
@@ -8638,6 +8657,7 @@ const G1 = (() => {
         : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp'].includes(r.src) && r.nil !== 'Non-GST' && !hOv[['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C'] && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
         : has(r.eco) && up(r.eco).length !== 15 ? 'E-commerce GSTIN must be 15 characters'
         : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) && !(x.table === 'CDNUR' && !/^(Export|SEZ)/.test(r.exp || '') && !(x.inter && x.amt > 100000)) ? 'Original invoice no needed for a note' : 'OK';   // v157: B2C (small) notes are netted into Table 7 — no original no needed   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
+      if (r.out === 'Yes') { x.out = true; x.check = 'Left out of GSTR-1'; }   // v162
       x.ok = x.check === 'OK'; x.sign = t === 'Credit Note' ? -1 : 1;
     });
     return out;
@@ -8668,7 +8688,7 @@ const G1 = (() => {
   function summary(g1, client) {
     const own = String(client.gstin || '').slice(0, 2);
     const S = calcSales(g1.sales || [], own, client.gstin, g1), A = calcAmend(g1.amend || [], own), V = calcAdv(g1.adv || [], own);
-    const ok = S.filter(o => o.x && o.x.ok), errors = [...S, ...A, ...V].filter(o => o.x && !o.x.ok).length;
+    const ok = S.filter(o => o.x && o.x.ok), errors = [...S, ...A, ...V].filter(o => o.x && !o.x.ok && !o.x.out).length, leftOut = S.filter(o => o.x && o.x.out).length;
     const tables = {}, rateW = {}, b2cs = {}, t8 = {}, hsn = {};
     const T = k => tables[k] = tables[k] || Z();
     ok.forEach(({ row: r, x }) => {
@@ -8708,7 +8728,7 @@ const G1 = (() => {
       const series = a ? seriesOf(a) : total ? [{ from, to, total }] : [];
       series.forEach((x, k) => { x.cancelled = k === 0 ? cancelled : 0; x.net = x.total - x.cancelled; });
       return { nat, from, to, total, cancelled, net: total ? total - cancelled : 0, series, auto: !!a0, typed: !!(a0 && typedAny), af: a0 && a0.length ? first(a0, 'no') : '', at: a0 && a0.length ? last(a0, 'no') : '', an: a0 ? a0.length : 0, aser: a0 && a0.length ? seriesOf(a0).length : 0 }; });
-    return { S, A, V, tables, rateW, b2cs, t8, hsn, payable, docs, errors, okCount: ok.length };
+    return { S, A, V, tables, rateW, b2cs, t8, hsn, payable, docs, errors, leftOut, okCount: ok.length };
   }
   // rows for the GST review engine (sales register shape)
   function toRegister(S) {
@@ -8824,17 +8844,19 @@ const EINV = (() => {
       const need = ['B2B', 'SEZ', 'EXP', 'CDNR'].includes(x.table) || (x.table === 'CDNUR' && /^(Export|SEZ)/.test(r.exp || ''));
       const ty = r.ty || 'Invoice', k = key(ty, r.no);
       const o = map.get(k) || { k, ty, no: String(r.no).trim(), d: r.d || '', g: String(r.gstin || '').toUpperCase(), nm: r.name || '', tx: 0, tax: 0, tb: x.table, need, ono: ty !== 'Invoice' && String(r.ono ?? '').trim() ? String(r.ono).trim() : undefined };
+      if (x.out) o.out = true;   // v162
       o.tx = r2(o.tx + Math.abs(x.amt || 0)); o.tax = r2(o.tax + Math.abs((x.ig || 0) + (x.cg || 0) + (x.sg || 0) + (x.cs || 0))); map.set(k, o);
     });
     return { rows: [...map.values()], src };
   }
-  const ST = { ok: 'Matched', amt: 'Amount differs', gst: 'GSTIN differs', tbl: 'In books as B2C / nil', noBook: 'E-invoice not in books', noEinv: 'No e-invoice', cxl: 'Reversed by credit note', cnl: 'Cancelled IRN in books' };
+  const ST = { ok: 'Matched', amt: 'Amount differs', gst: 'GSTIN differs', tbl: 'In books as B2C / nil', noBook: 'E-invoice not in books', noEinv: 'No e-invoice', cxl: 'Reversed by credit note', cnl: 'Cancelled IRN in books', out: 'Left out of GSTR-1' };
   function compare(E, B) {
     const bm = new Map(B.map(b => [b.k, b])), seen = new Set(), list = [];
     E.forEach(e => {
       const b = bm.get(e.k); if (b) seen.add(e.k);
       if (e.cnl) { if (b) list.push({ st: 'cnl', e, b }); return; }
       if (!b) { list.push({ st: 'noBook', e }); return; }
+      if (b.out) { list.push({ st: 'out', e, b }); return; }   // v162
       if (b.need === false) { list.push({ st: 'tbl', e, b }); return; }   // v146: e-invoice exists, but the sales row went to B2CS / B2CL / nil (export / SEZ / GSTIN not marked)
       const st = e.g && b.g && e.g !== b.g ? 'gst' : Math.abs(e.tx - b.tx) > 1 || Math.abs(e.tax - b.tax) > 1 ? 'amt' : 'ok';
       list.push({ st, e, b });
@@ -8843,7 +8865,7 @@ const EINV = (() => {
     const NI = v => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''), byOno = new Map();
     B.forEach(b => { if (b.ty === 'Credit Note' && b.ono) { const k = NI(b.ono); byOno.set(k, [...(byOno.get(k) || []), b]); } });
     const cxlN = new Set();
-    B.forEach(b => { if (seen.has(b.k) || b.need === false || b.opt) return;
+    B.forEach(b => { if (seen.has(b.k)) return; if (b.out) { list.push({ st: 'out', b }); return; } if (b.need === false || b.opt) return;
       if (b.ty === 'Invoice') { const C = byOno.get(NI(b.no)) || []; const t = C.reduce((a, c) => a + c.tx, 0);
         if (C.length && Math.abs(t - b.tx) <= 1) { C.forEach(c => cxlN.add(c.k)); list.push({ st: 'cxl', b, cn: C }); return; } }
       list.push({ st: 'noEinv', b }); });
@@ -9354,7 +9376,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
   const body = $('[data-g1body]', o), st = $('[data-g1st]', o);
   const status = () => {
     const s = sm();
-    st.innerHTML = (D.dirty ? '<b class="late">● Unsaved changes</b> · ' : row.g1 ? '<span class="ok-t">✓ Saved</span> · ' : '') + `${s.okCount} OK row${s.okCount === 1 ? '' : 's'}${s.errors ? ` · <b class="late">${s.errors} with errors</b>` : ''}`;
+    st.innerHTML = (D.dirty ? '<b class="late">● Unsaved changes</b> · ' : row.g1 ? '<span class="ok-t">✓ Saved</span> · ' : '') + `${s.okCount} OK row${s.okCount === 1 ? '' : 's'}${s.errors ? ` · <b class="late">${s.errors} with errors</b>` : ''}${s.leftOut ? ` · <span class="muted">${s.leftOut} left out of GSTR-1</span>` : ''}`;
     { const u = $('[data-g1undo]', o); if (u) { const n = (D.hist || []).length; u.disabled = !n; u.title = n ? `Undo the last change not yet saved (${n} step${n > 1 ? 's' : ''})` : 'Nothing to undo — saved changes are undone with ↶ Undo at the top of the page'; } }
     ['sales', 'amend', 'adv'].forEach(k => { const x = $(`[data-g1n="${k}"]`, o); if (x) x.textContent = D[k].filter(r => Object.keys(r).length).length || ''; });
   };
@@ -9432,7 +9454,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
   function applyFlt(tab) {
     const F = g1Flt[tab] || {}, keys = Object.keys(F).filter(k => Array.isArray(F[k]) || String(F[k] ?? '').trim()), C = keys.includes('_chk') ? calc()[tab] : null;
     const show = (r, i) => keys.every(k => {
-      if (k === '_chk') { const x = C && C[i] && C[i].x; if (!x) return false; return F._chk === 'err' ? !x.ok : x.ok; }
+      if (k === '_chk') { const x = C && C[i] && C[i].x; if (!x) return false; return F._chk === 'err' ? !x.ok && !x.out : x.ok; }
       if (Array.isArray(F[k])) return F[k].includes(fDisp(r[k]));
       const v = r[k]; if (v == null || v === '') return false;
       const sv = String(v).toLowerCase(), q = String(F[k]).trim().toLowerCase(), dmy = /^\d{4}-\d{2}-\d{2}$/.test(sv) ? sv.split('-').reverse().join('-') : '';
@@ -9518,7 +9540,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
     const line = (l, x, cls = '') => `<tr class="${cls}"><td>${l}</td><td class="r">${x.n || 0}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td><td class="r"><b>${fmt(tx(x))}</b></td></tr>`;
     const th = f => `<thead><tr><th>${f}</th><th class="r">Rows</th><th class="r">Taxable / value</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th><th class="r">Total tax</th></tr></thead>`;
     const errs = [];
-    [['Sales', s.S], ['Amendments', s.A], ['Advances', s.V]].forEach(([nm, L]) => L.forEach((o, i) => { if (o.x && !o.x.ok) errs.push(`${nm} row ${i + 1}: ${o.x.check}`); }));
+    [['Sales', s.S], ['Amendments', s.A], ['Advances', s.V]].forEach(([nm, L]) => L.forEach((o, i) => { if (o.x && !o.x.ok && !o.x.out) errs.push(`${nm} row ${i + 1}: ${o.x.check}`); }));
     const order = ['B2B', 'B2CL', 'EXP', 'SEZ', 'B2CS', 'NIL', 'CDNR', 'CDNUR', 'RCM', 'B2BA', 'B2CLA', 'EXPA', 'B2CSA', 'CDNRA', 'CDNURA', 'AT', 'AT_ADJ'];
     const t8 = (io, rg, k) => fmt(s.t8[`${io}|${rg}|${k}`] || 0);
     body.innerHTML = `${errs.length ? `<div class="note warn small"><b>${errs.length} row(s) have errors and are left out of the totals:</b><br>${errs.slice(0, 15).map(esc).join('<br>')}${errs.length > 15 ? '<br>…' : ''}</div>` : '<p class="ok-t small">✓ All rows passed the checks</p>'}
@@ -10443,7 +10465,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v161';
+const APP_VER = 'jlr-shell-v162';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -12097,7 +12119,7 @@ const g1json = (() => {
   const DOCNUM = Object.fromEntries(G1L.docs.map((d, i) => [d, i + 1]));
   function build(D, c, period) {
     const own = String(c.gstin || '').slice(0, 2), S = G1.calcSales(D.sales || [], own, c.gstin, D), V = G1.calcAdv(D.adv || [], own), sm = G1.summary(D, c);
-    const errors = [...S, ...V].filter(o => o.x && !o.x.ok).map(o => `${o.row.no || o.row.rv || '(no number)'}: ${o.x.check}`);
+    const errors = [...S, ...V].filter(o => o.x && !o.x.ok && !o.x.out).map(o => `${o.row.no || o.row.rv || '(no number)'}: ${o.x.check}`);
     const ok = S.filter(o => o.x && o.x.ok).map(o => ({ ...o, x: { ...o.x, rt: has(o.row.nil) ? 0 : num(o.row.rate) } }));
     const notes = [], out = { gstin: up(c.gstin), fp: period.slice(5, 7) + period.slice(0, 4), version: 'GST3.2.3', hash: 'hash' };
     // group lines of the same document into one invoice with rate-wise items
