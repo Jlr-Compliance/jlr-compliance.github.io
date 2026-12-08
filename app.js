@@ -10579,7 +10579,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v167';
+const APP_VER = 'jlr-shell-v168';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -13079,7 +13079,11 @@ async function readBillAi(file, ctx) {
     t: +r.taxable_value || 0, ig: +r.igst || 0, cg: +r.cgst || 0, sg: +r.sgst || 0, cs: +r.cess || 0, v: +r.total || 0, cn: r.document_type === 'credit_note' || undefined, rc: !!r.reverse_charge || undefined };
   if (row.g && !BILL.gstinCheck(row.g)) { const f2 = BILL.fixGstin(row.g); if (f2) row.g = f2; }
   const notes = [`Read by AI (${j.model || 'Claude'}) · about ₹${(+j.cost_inr || 0).toFixed(2)}`];
-  if (r.buyer_gstin && ctx.client && String(r.buyer_gstin).toUpperCase() !== ctx.client) notes.push(`AI: buyer GSTIN on the bill is ${r.buyer_gstin}`);
+  if (ctx.asSales) {   // v168: the client's own invoice — the customer is the buyer on the bill
+    row.g = String(r.buyer_gstin || '').toUpperCase().replace(/\s/g, ''); row.n = r.buyer_name || ''; row.own = true;
+    if (row.g && !BILL.gstinCheck(row.g)) { const f3 = BILL.fixGstin(row.g); if (f3) row.g = f3; }
+    if (r.hsn_sac && /^\d{4,8}$/.test(String(r.hsn_sac).replace(/\D/g, ''))) row.hsn = String(r.hsn_sac).replace(/\D/g, '');
+  } else if (r.buyer_gstin && ctx.client && String(r.buyer_gstin).toUpperCase() !== ctx.client) notes.push(`AI: buyer GSTIN on the bill is ${r.buyer_gstin}`);
   if (r.note) notes.push('AI: ' + r.note);
   return { row, sumOk: Math.abs(row.t + row.ig + row.cg + row.sg + row.cs - row.v) <= 1.01, method: 'AI', notes };
 }
@@ -13097,7 +13101,7 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales
   const cur = getRow();
   [...((cur.gstr2b || {}).rows || []), ...((cur.purchases || {}).rows || [])].forEach(x => { if (x.g && x.n && !known[x.g]) known[x.g] = x.n; });
   const dupKeys = new Set(((cur.purchases || {}).rows || []).map(BILL.dupKey));
-  const ctx = { client: String(c.gstin || '').toUpperCase(), clientId: c.id, known, name: c.name || '' };
+  const ctx = { client: String(c.gstin || '').toUpperCase(), clientId: c.id, known, name: c.name || '', asSales: !!asSales };
   const ai = await aiAvailable(c.id);
   const bills = [...files].map(f => ({ f, st: 'wait', row: {}, notes: [], method: '' }));
   const mLabel = `${MONTHS[+month.slice(5, 7) - 1]} ${month.slice(0, 4)}`;
