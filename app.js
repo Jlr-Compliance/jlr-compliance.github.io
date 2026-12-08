@@ -7063,8 +7063,8 @@ VIEWS.gst = async v => {
     const tickRow = (key, label) => { const t = (row.reco || {})[key]; return `<label class="check small"><input type="checkbox" data-tick="${key}" ${t ? 'checked' : ''}> ${label}${t ? ` <span class="muted">· ${esc(profName(t.by) || '')} ${dt(t.at)}</span>` : ''}</label>`; };
     const whoFiles = k => { const tk = taskOf(k); return tk && tk.status !== 'Filed' ? `<label class="small">Who files<select data-readyby="${tk.id}">${READY_BY.map(([v, l]) => `<option value="${v}" ${(tk.ready_by || 'us') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''; };
     const g1D = g1Drafts[c.id + '|' + period], g1n = (g1D && g1D.dirty ? g1D.sales : ((row.g1 || {}).sales || [])).filter(x => Object.keys(x).length).length;   // v143
-    const salesChip = !S && g1n ? `<div class="grc ok"><span class="grc-i" aria-hidden="true">✓</span><div class="grc-b"><b>Sales register</b><small>${g1n} rows in the GSTR-1 entry${g1D && g1D.dirty ? ' — <b class="late">not saved yet: press Save</b>' : ''}</small></div><div class="grc-a"><button class="btn sm" data-up="sales">Replace</button><button class="btn sm" data-addcn title="Add this month's credit / debit notes from a separate file (e.g. a credit-note dump of all months) to the GSTR-1 entry — only notes dated in this month are taken, notes already there are skipped">+ Credit notes</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button></div></div>`
-      : chip('sales', 'Sales register', S, S ? `${S.rows.length} docs · tax ${gst$(gTax(sm.out))}` : '', `<button class="btn sm" data-up="sales">${S ? 'Replace' : 'Upload'}</button>${S ? '<button class="btn sm" data-addcn title="Add this month\'s credit / debit notes from a separate file (e.g. a credit-note dump of all months) to the GSTR-1 entry — only notes dated in this month are taken, notes already there are skipped">+ Credit notes</button>' : ''}<button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button><button class="link small" data-tpl="sales">Template</button>`);
+    const salesChip = !S && g1n ? `<div class="grc ok"><span class="grc-i" aria-hidden="true">✓</span><div class="grc-b"><b>Sales register</b><small>${g1n} rows in the GSTR-1 entry${g1D && g1D.dirty ? ' — <b class="late">not saved yet: press Save</b>' : ''}</small></div><div class="grc-a"><button class="btn sm" data-up="sales" title="An Excel / CSV sales register — or photos / PDFs of the invoices (read like bills, added as sales)">Replace</button><button class="btn sm" data-addcn title="Add this month's credit / debit notes from a separate file (e.g. a credit-note dump of all months) to the GSTR-1 entry — only notes dated in this month are taken, notes already there are skipped">+ Credit notes</button><button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button></div></div>`
+      : chip('sales', 'Sales register', S, S ? `${S.rows.length} docs · tax ${gst$(gTax(sm.out))}` : '', `<button class="btn sm" data-up="sales" title="An Excel / CSV sales register — or photos / PDFs of the invoices (read like bills, added as sales)">${S ? 'Replace' : 'Upload'}</button>${S ? '<button class="btn sm" data-addcn title="Add this month\'s credit / debit notes from a separate file (e.g. a credit-note dump of all months) to the GSTR-1 entry — only notes dated in this month are taken, notes already there are skipped">+ Credit notes</button>' : ''}<button class="btn sm" data-tally="sales" title="Read this month's sales vouchers from Tally Prime on this computer">From Tally</button><button class="link small" data-tpl="sales">Template</button>`);
     const g1fChip = chip('gstr1', 'GSTR-1 filed figures', G1f, G1f ? (G1f.source === 'working' ? 'copied from our working' : /^(api|portal)$/.test(G1f.source) ? 'from portal' : 'typed in') + ` · tax ${gst$(gTax(G1f))}` : '', `<button class="btn sm" data-portal-api="g1">Fetch</button>${S || row.g1 ? '<button class="btn sm" data-g1copy>Same as working</button>' : ''}<button class="link small" data-ent="gstr1">Type in</button>`);
     const g3fChip = chip('gstr3b', 'GSTR-3B filed figures', G3, G3 ? `cash ${gst$(gTax(G3.cash))} · ITC ${gst$(gTax(G3.itc_net))}` : '', `<button class="btn sm" data-portal-api>Fetch</button><button class="link small" data-ent="gstr3b">Type in</button>`);
     let content = '', checkLbl = '';
@@ -7923,7 +7923,14 @@ VIEWS.gst = async v => {
   // ----- data in -----
   const pickFile = accept => new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => res(i.files[0]); i.click(); });
   async function upload(kind, given) {
-    const f = given || await pickFile(kind === 'gstr2b' ? '.json,.xlsx,.xls,.zip' : '.xlsx,.xls,.csv');
+    let f = given;
+    if (!f && kind === 'sales') {   // v167: the sales register can also be invoice photos / PDFs — read like bills, as the client's own sales
+      const fs = await pickFiles('.xlsx,.xls,.csv,.pdf,image/*'); if (!fs.length) return false;
+      const sp = fs.filter(x => /\.(xlsx|xls|xlsm|csv)$/i.test(x.name));
+      if (sp.length) { if (fs.length > 1) toast(`Reading ${sp[0].name} — pick photos / PDFs separately`); f = sp[0]; }
+      else { readBillsDialog({ c, month: grMonth, files: fs, getRow: () => row, save, toSales: billsToSales, asSales: true }).catch(err => toast(friendly(err), true)); return true; }
+    }
+    if (!f) f = await pickFile(kind === 'gstr2b' ? '.json,.xlsx,.xls,.zip' : '.xlsx,.xls,.csv');
     if (!f) return false;
     if (/\.zip$/i.test(f.name)) return toast('Please unzip the portal download first and upload the .json file inside', true);
     if (kind === 'sales') { try { return await salesToG1(f); } catch (e) { toast('Could not read the file: ' + friendly(e), true); return false; } }
@@ -10572,7 +10579,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v166';
+const APP_VER = 'jlr-shell-v167';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -13084,7 +13091,7 @@ async function aiAvailable(clientId) {
 }
 
 // review window: read every file, let staff correct, then add to the month's purchase register
-async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales }) {
+async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales, asSales }) {
   if (!files || !files.length) return;
   const known = {};
   const cur = getRow();
@@ -13154,7 +13161,7 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales
   });
   async function runAi(k) {
     const b = bills[k]; b.st = 'busy'; b.msg = 'AI is reading the bill…'; draw();
-    try { const r = await readBillAi(b.f, ctx); Object.assign(b, r, { st: 'done', notes: [...r.notes, ...(b.freeNotes || [])] }); }
+    try { const r = await readBillAi(b.f, ctx); Object.assign(b, r, { st: 'done', notes: [...r.notes, ...(b.freeNotes || [])] }); if (asSales && b.row) b.row.own = true; }
     catch (e) { if (b.row && b.row.g !== undefined && b.method) { b.st = 'done'; b.notes = [`AI failed: ${friendly(e)}`, ...(b.notes || [])]; } else { b.st = 'fail'; b.err = 'AI: ' + friendly(e); } }
     draw();
   }
@@ -13164,7 +13171,7 @@ async function readBillsDialog({ c, month, files, getRow, save, onAdded, toSales
     const b = bills[k]; b.st = 'busy'; draw();
     try {
       const r = await readBillFree(b.f, ctx, msg => { b.msg = msg; const el = $(`[data-b="${k}"] .bill-fn .tiny`, box); if (el) el.textContent = msg; });
-      Object.assign(b, r, { st: 'done', freeNotes: r.notes });
+      Object.assign(b, r, { st: 'done', freeNotes: r.notes }); if (asSales && b.row) b.row.own = true;   // v167: opened from the Sales register — the client's own invoices
       draw();
       if (ai.ok && !billComplete(b)) await runAi(k);
     } catch (e) {
