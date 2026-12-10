@@ -8140,16 +8140,16 @@ VIEWS.gst = async v => {
     { const snap = rawSnap(f, sheets); if (snap) save({ reco: { ...(row.reco || {}), notesRaw: snap } }).catch(e0 => console.warn(e0)); }   // v165
   }
   // v172: put the e-invoice number (with its series prefix) on the matching GSTR-1 entry rows
-  function einvRenum(list) {
+  function einvRenum(list, fld = 'no') {
     const key = c.id + '|' + period, g = row.g1 || {};
     const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
     const M = new Map(list.split('~').filter(Boolean).map(s => { const [ty, bno, eno] = s.split('|'); return [ty + '|' + GR.normInv(bno), eno]; }));
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
-    let n = 0; cur.sales.forEach(r => { const eno = r.no && M.get((r.ty || 'Invoice') + '|' + GR.normInv(r.no)); if (eno && r.no !== eno) { r.no = eno; n++; } });
+    let n = 0; cur.sales.forEach(r => { const eno = r.no && M.get((r.ty || 'Invoice') + '|' + GR.normInv(r.no)); if (eno && r[fld] !== eno) { r[fld] = eno; n++; } });
     if (!n) { cur.hist.pop(); toast('Nothing to change', true); return; }
     cur.dirty = true; cur.last = G1U.snap(cur); g1Drafts[key] = cur; render();
-    toast(`${n} row${n > 1 ? 's' : ''} now carry the e-invoice number — press Save in GSTR-1 entry to keep it`);
+    toast(`${n} row${n > 1 ? 's' : ''} now carry the e-invoice ${fld === 'no' ? 'number' : 'GSTIN'} — press Save in GSTR-1 entry to keep it`);
   }
   // v162: mark sales rows (type|number list) "Leave out of GSTR-1" — or report them again — in the GSTR-1 entry (unsaved, with undo)
   function einvMark(list, out) {
@@ -8251,7 +8251,9 @@ VIEWS.gst = async v => {
       return `<td class="num">${bv != null ? gst$(bv) : '—'}</td><td class="num ${diff ? 'late' : ''}">${evv != null ? gst$(evv) : '—'}</td>`; };
     const RN = R.list.filter(x => x.renum && x.b && x.e);   // v172: matched only after dropping the e-invoice's series prefix
     const rnNote = RN.length ? `<p class="note small" style="margin:0 0 6px"><b>${RN.length} document${RN.length > 1 ? 's' : ''} matched without the series prefix</b> — e.g. sales register <b>${esc(RN[0].b.no)}</b> = e-invoice <b>${esc(RN[0].e.no)}</b>. GSTR-1 must carry the number as on the e-invoice, or the portal shows both. <button class="btn sm" data-einvrn="${esc(RN.map(x => x.b.ty + '|' + x.b.no + '|' + x.e.no).join('~'))}">Use the e-invoice numbers in GSTR-1 (${RN.length})</button></p>` : '';
-    return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}${rnNote}
+    const GD = R.list.filter(x => x.st === 'gst' && x.b && x.e && x.e.g);   // v173
+    const gNote = grEinvF === 'gst' && GD.length ? `<p class="note small" style="margin:0 0 6px">If the e-invoice GSTIN is the right one: <button class="btn sm" data-einvg="${esc(GD.map(x => x.b.ty + '|' + x.b.no + '|' + x.e.g).join('~'))}">Use the e-invoice GSTIN in GSTR-1 (${GD.length})</button></p>` : '';
+    return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}${rnNote}${gNote}
       <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.filter(b => b.need !== false && !b.opt).length} ${B.only ? 'B2B / SEZ invoices — from the portal list; exports and notes are matched when the portal list has them' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
       <div class="rc-f" role="tablist">${K.map(k => `<button role="tab" aria-selected="${grEinvF === k}" class="rc-fb ${grEinvF === k ? 'on' : ''}" data-einvf="${k}">${EINV.ST[k]} · ${R.cnt[k]}</button>`).join('')}
         <span class="spacer"></span>${DEC && grEinvF !== 'out' ? `<button class="btn sm" data-einvout="${esc(L.filter(x => x.b).map(docsOf).join('~'))}" title="Leave every document in this list out of GSTR-1 (summary, JSON, Excel, draft 3B)">Leave all ${L.filter(x => x.b).length} out of GSTR-1</button>` : ''}${DEC && grEinvF === 'out' ? `<button class="btn sm" data-einvin="${esc(L.filter(x => x.b).map(docsOf).join('~'))}">Report all ${L.length} in GSTR-1 again</button>` : ''}<button class="btn sm" data-einvxl>Download Excel</button></div>
@@ -8311,11 +8313,7 @@ VIEWS.gst = async v => {
   // v57: GSTR-1 JSON straight from the saved workings (step 4 · upload to portal)
   function g1JsonDownload() {
     const g = row.g1; if (!g || !(g.sales || []).length) { toast('Save the GSTR-1 workings first (step 2)', true); return; }
-    const R = g1json.build({ sales: g.sales || [], amend: g.amend || [], adv: g.adv || [], docs: g.docs || [] }, c, row.period);
-    if (R.errors.length) { toast(`${R.errors.length} row${R.errors.length > 1 ? 's have' : ' has'} errors — fix them in step 2 first`, true); return; }
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(R.json)], { type: 'application/json' }));
-    a.download = `GSTR1_${c.gstin}_${R.json.fp}.json`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast('GSTR-1 JSON downloaded — upload it on the portal (Prepare offline)');
+    g1JsonDialog({ ...g, sales: g.sales || [], b2cs: g.b2cs || [], amend: g.amend || [], adv: g.adv || [], docs: g.docs || [] }, c, row.period, (row.reco || {}).einv);   // v173: the full workings (HSN / B2CS too) + choices
   }
   body.addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -8332,6 +8330,7 @@ VIEWS.gst = async v => {
     if (d.einvf) { grEinvF = d.einvf; render(); return; }
     if ('einvxl' in d) { einvExcel().catch(err => toast(friendly(err), true)); return; }
     if (d.einvrn != null) { einvRenum(String(d.einvrn)); return; }   // v172
+    if (d.einvg != null) { einvRenum(String(d.einvg), 'gstin'); return; }   // v173
     if (d.einvout != null || d.einvin != null) { einvMark(String(d.einvout ?? d.einvin), d.einvout != null); return; }   // v162
     if ('einvclr' in d) { if (!confirm('Remove the e-invoice data for this month?')) return; const reco = { ...(row.reco || {}) }; delete reco.einv; await save({ reco }).catch(err => toast(friendly(err), true)); return; }
     if ('g1jsondl' in d) { g1JsonDownload(); return; }
@@ -9939,22 +9938,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       X.utils.book_append_sheet(wbk, X.utils.aoa_to_sheet(sum), 'Summary');
       X.writeFile(wbk, `GSTR1-${slug(c.name)}-${row.period.slice(0, 7)}.xlsx`);
     }
-    if ('g1json' in d) {
-      const R = g1json.build(D, c, row.period);
-      const fname = `GSTR1_${c.gstin}_${R.json.fp}.json`;
-      if (R.errors.length) { modal('GSTR-1 JSON – fix these first', `<p>${R.errors.length} row${R.errors.length > 1 ? 's have' : ' has'} errors. The portal would reject the file, so fix them in the grid (Check column) and try again.</p><p class="note warn small">${R.errors.slice(0, 25).map(esc).join('<br>')}${R.errors.length > 25 ? '<br>…' : ''}</p>`); return; }
-      if (!R.count && !R.json.nil && !R.json.at) return toast('Nothing to export — add sales rows first', true);
-      const J = R.json, n = k => (J[k] || []).reduce((s, x) => s + ((x.inv || x.nt || [x]).length), 0);
-      modal('GSTR-1 JSON for the GST portal', `<p><b>${esc(c.name)}</b> · ${esc(c.gstin)} · return period <b>${esc(J.fp.slice(0, 2) + '/' + J.fp.slice(2))}</b></p>
-        <div class="table-wrap"><table><thead><tr><th>Table</th><th class="r">Documents / rows</th></tr></thead><tbody>
-        ${[['4A B2B (incl. SEZ 6B)', n('b2b')], ['5 B2CL', n('b2cl')], ['6A Exports', n('exp')], ['7 B2CS', (J.b2cs || []).length], ['9B Credit / debit notes (registered)', n('cdnr')], ['9B Credit / debit notes (unregistered)', (J.cdnur || []).length],
-          ['8 Nil / exempt / non-GST', ((J.nil || {}).inv || []).length], ['11A / 11B Advances', (J.at || []).length + (J.txpd || []).length], ['12 HSN (B2B + B2C)', ((J.hsn || {}).hsn_b2b || []).length + ((J.hsn || {}).hsn_b2c || []).length], ['13 Documents issued', ((J.doc_issue || {}).doc_det || []).length]]
-          .filter(x => x[1]).map(([l, v]) => `<tr><td>${l}</td><td class="r">${v}</td></tr>`).join('')}</tbody></table></div>
-        ${D.dirty ? '<p class="note warn small">You have unsaved changes — the file uses what is on screen now. Save as well.</p>' : ''}
-        ${R.notes.length ? `<p class="note small">${R.notes.map(esc).join('<br>')}</p>` : ''}
-        <p class="muted small">Upload: GST portal → Returns → GSTR-1 → <b>Prepare offline</b> → Upload → choose this file. Wait for "processed", then check the summary against the tracker before filing.</p>`, {
-        saveText: 'Download JSON', onSave: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(J)], { type: 'application/json' })); a.download = fname; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); toast('Saved ' + fname); } });   // no BOM: the portal rejects it
-    }
+    if ('g1json' in d) { if (D.dirty) toast('Unsaved changes — the JSON uses what is on screen now; Save as well'); g1JsonDialog(D, c, (getRow() || {}).period, ((getRow() || {}).reco || {}).einv); return; }   // v173
     if ('g1save' in d) {
       const clean = list => list.filter(r => Object.keys(r).length);
       const g1 = { sales: clean(D.sales), ...(clean(D.b2cs || []).length ? { b2cs: clean(D.b2cs) } : {}), amend: clean(D.amend), adv: clean(D.adv), docs: D.docs.filter(x => x.from || x.to || x.total || x.cancelled), ...(D.hsnB2B && D.hsnB2B.length ? { hsnB2B: D.hsnB2B } : {}), ...(D.hsnB2C && D.hsnB2C.length ? { hsnB2C: D.hsnB2C } : {}), ...(D.hsnB2B || D.hsnB2C ? { hsnSrc: D.hsnSrc || {} } : {}), at: new Date().toISOString(), by: me.id };
@@ -10684,7 +10668,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v172';
+const APP_VER = 'jlr-shell-v173';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
@@ -12329,6 +12313,76 @@ VIEWS.clientreport = async v => {
 };
 
 /* ---------- 4. GSTR-1 JSON (GST portal: Returns → GSTR-1 → Prepare offline → Upload) ---------- */
+// v173: choose what goes into the GSTR-1 JSON — tables, and document by document; optionally the number / GSTIN as on the e-invoice
+function g1JsonDialog(D, c, period, einv) {
+  const own = String(c.gstin || '').slice(0, 2), U = v => String(v ?? '').trim().toUpperCase();
+  const em = einv && (einv.rows || []).length ? EINV.keyMap(einv.rows) : null;
+  const C = G1.calcSales(D.sales || [], own, c.gstin, D).filter(o => o.x && (o.x.ok || !o.x.out));
+  const docs = new Map();
+  C.forEach(({ row: r, x }) => { const ty = r.ty || 'Invoice', k = (r.src === 'b2cs' ? 'T' : ty[0]) + '|' + U(r.no);
+    const d = docs.get(k) || { k, ty: r.src === 'b2cs' ? 'B2CS total' : ty, no: String(r.no || ''), d: r.d || '', nm: r.name || '', g: U(r.gstin), tb: x.table, tx: 0, err: '', b2cs: r.src === 'b2cs' };
+    d.tx += (x.amt || 0); if (!x.ok) d.err = x.check; docs.set(k, d); });
+  const L = [...docs.values()];
+  L.forEach(d => { if (!em || d.b2cs) return; const e = em.get(EINV.key(d.ty, d.no)); if (!e) return; d.e = e;
+    d.fixNo = e.no && U(e.no) !== U(d.no); d.fixG = e.g && d.g && U(e.g) !== d.g; });
+  const anyFix = L.some(d => d.fixNo || d.fixG), anyIrn = L.some(d => d.e && !d.e.cnl);
+  const SEC = [['b2b', '4A / 6B / 6C — B2B, SEZ, deemed exports'], ['b2cl', '5 — B2C (large)'], ['exp', '6A — Exports'], ['b2cs', '7 — B2C (others)'], ['cdnr', '9B — Credit / debit notes (registered)'], ['cdnur', '9B — Credit / debit notes (unregistered)'], ['nil', '8 — Nil / exempt / non-GST'], ['at', '11 — Advances (11A / 11B)'], ['amend', '9A / 10 / 11 — Amendments'], ['hsn', '12 — HSN summary'], ['doc_issue', '13 — Documents issued']];
+  const st = { sec: new Set(SEC.map(x => x[0])), useE: anyFix, skipIrn: false, excl: new Set(), q: '', tb: '' };
+  const build = () => {
+    const keep = r => { const k = (r.src === 'b2cs' ? 'T' : (r.ty || 'Invoice')[0]) + '|' + U(r.no), d = docs.get(k); if (!d) return true; if (st.excl.has(k)) return false; if (st.skipIrn && d.e && !d.e.cnl) return false; return true; };
+    const sales = (D.sales || []).filter(r => !Object.keys(r).length || keep(r)).map(r => { if (!st.useE || !Object.keys(r).length) return r; const d = docs.get((r.ty || 'Invoice')[0] + '|' + U(r.no)); if (!d || !d.e) return r;
+      const o = { ...r }; if (d.fixNo) o.no = d.e.no; if (d.fixG) o.gstin = d.e.g; return o; });
+    const F = (D.b2cs || []).filter(r => String(r.tx ?? '').trim() !== ''), FN = G1.b2csRows(F, own), b2cs = F.filter((r, j) => !st.excl.has('T|' + U(FN[j].no)));
+    const R = g1json.build({ ...D, sales, b2cs }, c, period), J = R.json;
+    const drop = k => { delete J[k]; }; if (!st.sec.has('b2b')) drop('b2b'); if (!st.sec.has('b2cl')) drop('b2cl'); if (!st.sec.has('exp')) drop('exp'); if (!st.sec.has('b2cs')) drop('b2cs');
+    if (!st.sec.has('cdnr')) drop('cdnr'); if (!st.sec.has('cdnur')) drop('cdnur'); if (!st.sec.has('nil')) drop('nil'); if (!st.sec.has('at')) { drop('at'); drop('txpd'); }
+    if (!st.sec.has('amend')) ['b2ba', 'b2cla', 'expa', 'cdnra', 'cdnura', 'b2csa', 'ata', 'txpda'].forEach(drop); if (!st.sec.has('hsn')) drop('hsn'); if (!st.sec.has('doc_issue')) drop('doc_issue');
+    return R;
+  };
+  const cnt = J => { const n = k => (J[k] || []).reduce((s, x) => s + ((x.inv || x.nt || [x]).length), 0);
+    return { b2b: n('b2b'), b2cl: n('b2cl'), exp: n('exp'), b2cs: (J.b2cs || []).length, cdnr: n('cdnr'), cdnur: (J.cdnur || []).length, nil: ((J.nil || {}).inv || []).length, at: (J.at || []).length + (J.txpd || []).length,
+      amend: ['b2ba', 'b2cla', 'expa', 'cdnra', 'cdnura', 'b2csa', 'ata', 'txpda'].reduce((s, k) => s + (J[k] || []).length, 0), hsn: ((J.hsn || {}).hsn_b2b || []).length + ((J.hsn || {}).hsn_b2c || []).length + ((J.hsn || {}).data || []).length, doc_issue: ((J.doc_issue || {}).doc_det || []).length }; };
+  const TBL = [...new Set(L.map(d => d.tb))].filter(Boolean);
+  const m = modal(`GSTR-1 JSON — choose what to upload · ${c.name} · ${period.slice(5, 7)}/${period.slice(0, 4)}`, `
+    <div class="g1j-top" style="display:grid;grid-template-columns:minmax(260px,1fr) minmax(260px,1fr);gap:14px">
+      <div><b class="small">Tables in the file</b><div data-jsec class="small" style="margin-top:4px"></div></div>
+      <div><b class="small">Options</b>
+        ${anyFix ? `<label class="check small" style="display:flex;margin-top:4px"><input type="checkbox" data-jopt="useE" ${st.useE ? 'checked' : ''}> Use the <b>&nbsp;number and GSTIN as on the e-invoice&nbsp;</b> (${L.filter(d => d.fixNo).length} numbers, ${L.filter(d => d.fixG).length} GSTINs differ)</label>` : ''}
+        ${anyIrn ? `<label class="check small" style="display:flex;margin-top:4px"><input type="checkbox" data-jopt="skipIrn"> Leave out documents that have an IRN (${L.filter(d => d.e && !d.e.cnl).length}) — the portal already fills them from the e-invoices</label>` : '<p class="muted small">No e-invoice list for this month — read it in E-invoice vs sales to use the e-invoice options.</p>'}
+        <p class="muted small" data-jsum style="margin-top:6px"></p></div></div>
+    <div class="toolbar" style="margin:10px 0 4px"><b class="small">Documents</b><input data-jq placeholder="Search no / customer / GSTIN" style="max-width:240px">
+      <select data-jtb style="width:auto"><option value="">All tables</option>${TBL.map(t => `<option>${esc(t)}</option>`).join('')}</select>
+      <button class="link small" data-jall>Tick all shown</button><button class="link small" data-jnone>Untick all shown</button><span class="spacer"></span><span class="small" data-jn></span></div>
+    <div class="table-wrap" style="max-height:46vh"><table class="small"><thead><tr><th></th><th>Document</th><th>Date</th><th>Customer</th><th>GSTIN</th><th>Table</th><th class="num">Taxable</th><th>E-invoice</th></tr></thead><tbody data-jrows></tbody></table></div>
+    <p class="note warn small" data-jerr hidden></p>
+    <p class="muted small">Unticked documents are not in the file (they stay in the workings). If the HSN summary is worked out from the rows, it follows the ticked documents; an HSN summary given separately (manual / e-invoice / Tally) is sent as it is. Upload: GST portal → Returns → GSTR-1 → <b>Prepare offline</b> → Upload.</p>`, {
+    wide: true, saveText: 'Download JSON', onSave: () => {
+      const R = build(); if (R.errors.length) { toast(`${R.errors.length} ticked row(s) have errors — fix them or untick those documents`, true); return false; }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(R.json)], { type: 'application/json' })); a.download = `GSTR1_${c.gstin}_${R.json.fp}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      toast('GSTR-1 JSON downloaded — upload it on the portal (Prepare offline)'); } });
+  const el = m.el, $j = sel => el.querySelector(sel);
+  const shown = () => L.filter(d => (!st.tb || d.tb === st.tb) && (!st.q || [d.no, d.nm, d.g, d.e && d.e.no].join(' ').toUpperCase().includes(st.q.toUpperCase())));
+  const drawRows = () => { const S = shown();
+    $j('[data-jrows]').innerHTML = S.slice(0, 1500).map(d => { const on = !st.excl.has(d.k) && !(st.skipIrn && d.e && !d.e.cnl);
+      return `<tr class="${on ? '' : 'muted'}"><td><input type="checkbox" data-jd="${esc(d.k)}" ${on ? 'checked' : ''} ${st.skipIrn && d.e && !d.e.cnl ? 'disabled' : ''}></td>
+        <td><b>${esc(st.useE && d.fixNo ? d.e.no : d.no)}</b>${st.useE && d.fixNo ? `<div class="muted tiny">books: ${esc(d.no)}</div>` : ''}${d.err ? `<div class="late tiny">${esc(d.err)}</div>` : ''}</td><td>${d.d ? esc(fmtDate(d.d)) : ''}</td><td class="wrap">${esc(d.nm || d.ty)}</td>
+        <td class="tiny">${esc(st.useE && d.fixG ? d.e.g : d.g || '—')}${st.useE && d.fixG ? `<div class="muted">books: ${esc(d.g)}</div>` : ''}</td><td>${esc(d.tb || '')}</td><td class="num">${gst$(d.tx)}</td>
+        <td class="tiny">${d.b2cs ? '—' : d.e ? (d.e.cnl ? '<span class="late">IRN cancelled</span>' : 'IRN …' + esc(String(d.e.irn || '').slice(-6))) : (em ? '<span class="muted">none</span>' : '')}</td></tr>`; }).join('');
+    $j('[data-jn]').textContent = `${L.filter(d => !st.excl.has(d.k) && !(st.skipIrn && d.e && !d.e.cnl)).length} of ${L.length} documents ticked${S.length > 1500 ? ' · showing 1,500' : ''}`; };
+  const drawTop = () => { const R = build(), k = cnt(R.json);
+    $j('[data-jsec]').innerHTML = SEC.map(([key, l]) => `<label class="check" style="display:flex;gap:6px"><input type="checkbox" data-js="${key}" ${st.sec.has(key) ? 'checked' : ''}> ${esc(l)} <span class="muted">· ${k[key] || 0}</span></label>`).join('');
+    const e = $j('[data-jerr]'); e.hidden = !R.errors.length; e.innerHTML = R.errors.length ? `<b>${R.errors.length} ticked row(s) have errors</b> — fix them in the grid or untick them:<br>${R.errors.slice(0, 12).map(esc).join('<br>')}` : '';
+    $j('[data-jsum]').textContent = R.notes.join(' · '); };
+  const redraw = () => { drawTop(); drawRows(); };
+  el.addEventListener('change', ev => { const t = ev.target;
+    if (t.dataset.js) { if (t.checked) st.sec.add(t.dataset.js); else st.sec.delete(t.dataset.js); drawTop(); }
+    else if (t.dataset.jopt) { st[t.dataset.jopt] = t.checked; redraw(); }
+    else if (t.dataset.jd) { if (t.checked) st.excl.delete(t.dataset.jd); else st.excl.add(t.dataset.jd); drawTop(); drawRows(); }
+    else if (t.matches('[data-jtb]')) { st.tb = t.value; drawRows(); } });
+  $j('[data-jq]').addEventListener('input', ev => { st.q = ev.target.value; drawRows(); });
+  el.addEventListener('click', ev => { const b = ev.target.closest('[data-jall],[data-jnone]'); if (!b) return; shown().forEach(d => { if ('jall' in b.dataset) st.excl.delete(d.k); else st.excl.add(d.k); }); redraw(); });
+  redraw();
+}
 const g1json = (() => {
   const r2 = x => Math.round((+x || 0) * 100) / 100;
   const dmy = s => { const [y, m, d] = String(s).slice(0, 10).split('-'); return `${d}-${m}-${y}`; };
