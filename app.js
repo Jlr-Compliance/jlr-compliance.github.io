@@ -8711,7 +8711,7 @@ const G1 = (() => {
         : has(r.gstin) && up(r.gstin).length !== 15 ? 'Customer GSTIN must be 15 characters' : has(r.gstin) && up(r.gstin) === up(ownGstin) ? 'Customer GSTIN = client\'s own GSTIN'
         : x.st === 'CHECK' ? 'Unknown state / GSTIN state code' : !has(r.nil) && !has(r.rate) ? 'GST rate missing' : !['portal', 'tally', 'erp', 'b2cs'].includes(r.src) && r.nil !== 'Non-GST' && !hOv[['B2B', 'SEZ', 'CDNR'].includes(x.table) || (x.table === 'NIL' && has(r.gstin)) ? 'B2B' : 'B2C'] && String(r.hsn ?? '').trim().length < 4 ? 'HSN / SAC must be at least 4 digits'
         : has(r.eco) && up(r.eco).length !== 15 ? 'E-commerce GSTIN must be 15 characters'
-        : t !== 'Invoice' && !has(r.ono) && !['portal', 'tally', 'erp'].includes(r.src) && !(x.table === 'CDNUR' && !/^(Export|SEZ)/.test(r.exp || '') && !(x.inter && x.amt > 100000)) ? 'Original invoice no needed for a note' : 'OK';   // v157: B2C (small) notes are netted into Table 7 — no original no needed   // v81: e-invoice / portal lines (r.src 'portal') carry no HSN or original no
+        : 'OK';   // v171: the original invoice no is not part of GSTR-1 (portal / JSON) — kept only for reference
       if (r.out === 'Yes') { x.out = true; x.check = 'Left out of GSTR-1'; }   // v162
       x.ok = x.check === 'OK'; x.sign = t === 'Credit Note' ? -1 : 1;
     });
@@ -9410,7 +9410,43 @@ const SALESIN = (() => {
     skipped.month.amt = r2(skipped.month.amt);
     return { lines, skipped, fileTax: r2(fileTax), source: `Invoices — one per sheet (${lines.length} of ${sheets.filter(s => invSheet(s.rows)).length} sheets)` };
   }
+  // ---- v171: SAP-style register — Document Number · GST No. · Basic Value · Freight · Basic Tax Code (IGST@18 / CG+SG@18) · IGST / CGST / SGST; INV / CRE; several sheets ----
+  const sapHead = r => { const h = (r || []).map(P); return h.includes('document number') && h.includes('basic tax code') && h.includes('basic value') && (h.includes('gst no') || h.includes('gst no.') || h.some(x => /^gst ?no/.test(x))); };
+  const sapSheets = sheets => sheets.map(sh => { const R = sh.rows || []; const r = R.slice(0, 15).findIndex(sapHead); return r >= 0 ? { sh, r } : null; }).filter(Boolean);
+  function fromSap(list, opts = {}) {
+    const own = String(opts.gstin || '').toUpperCase().slice(0, 2), lines = [], skipped = { month: { n: 0, amt: 0 }, other: [] }; let fileTax = 0;
+    const cancelled = new Set(), seen = new Set(), branch = {};
+    for (const { sh } of list) (sh.rows || []).slice(0, 4).forEach(r => (r || []).forEach((v, j) => { if (/^\s*cancell?ed\s*$/i.test(String(v ?? '')) && j > 0 && /^\d{5,}$/.test(String(r[j - 1] ?? '').trim())) cancelled.add(String(r[j - 1]).trim()); }));
+    for (const { sh, r: hr } of list) {
+      const R = sh.rows, H = R[hr].map(P), ix = re => H.findIndex(h => re.test(h));
+      const C = { ty: ix(/^type$/), d: ix(/^date$/), no: ix(/^document number$/), n: ix(/^customer name$/), g: ix(/^gst ?no/), cat: ix(/^category$/), code: ix(/^basic tax code$/), b: ix(/^basic value$/), fr: ix(/^freight$/),
+        ig: ix(/^igst\b/), cg: ix(/^cgst\b/), sg: ix(/^sgst\b/) };
+      for (let i = hr + 1; i < R.length; i++) {
+        const row = R[i] || [], get = k => C[k] >= 0 ? row[C[k]] : '', no = String(get('no') ?? '').trim();
+        if (!no || !/\d/.test(no)) continue;
+        const ty0 = String(get('ty') ?? '').trim().toUpperCase(), ty = /^(CRE|CN|CRN)/.test(ty0) ? 'Credit Note' : /^(DEB|DN|DBN)/.test(ty0) ? 'Debit Note' : 'Invoice';
+        if (seen.has(ty + '|' + no)) continue;
+        const tx = r2(Math.abs(n(get('b'))) + Math.abs(n(get('fr')))), ig = Math.abs(n(get('ig'))), cg = Math.abs(n(get('cg'))), sg = Math.abs(n(get('sg')));
+        if (cancelled.has(no)) { skipped.other.push(`${sh.name}: ${no} marked CANCELLED in the file`); seen.add(ty + '|' + no); continue; }
+        const d = xdate(get('d')), g = String(get('g') ?? '').trim().toUpperCase(), cat = String(get('cat') ?? ''), code = String(get('code') ?? '');
+        if (opts.month && d && d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += tx; continue; }
+        if (own && /^\d{2}/.test(g) && g.slice(0, 2) !== own && (cg || sg) && !/sez/i.test(cat)) { branch[sh.name] = (branch[sh.name] || 0) + 1; continue; }   // CGST / SGST of another state = the client's other registration
+        const pm = code.match(/(\d+(?:\.\d+)?)\s*(?:BS)?\s*$/i), rate = nearRate(pm ? +pm[1] : tx ? (ig + cg + sg) / tx * 100 : 0);
+        const o = { src: 'erp', d: d || '', no, ty, name: String(get('n') ?? '').trim(), tx, rate };
+        if (/^\d{2}[A-Z0-9]{13}$/.test(g)) o.gstin = g;
+        if (/sez/i.test(cat) || (/sez/i.test(o.name) && !(ig + cg + sg) && o.gstin)) o.exp = ig ? 'SEZ - With GST' : 'SEZ - Without GST';
+        else if (/export/i.test(cat)) o.exp = ig ? 'Export - With GST' : 'Export - Without GST';
+        fileTax += (ty === 'Credit Note' ? -1 : 1) * (ig + cg + sg); lines.push(o); seen.add(ty + '|' + no);
+      }
+    }
+    { const sezG = new Set(lines.filter(o => o.ty === 'Invoice' && /^SEZ/.test(o.exp || '') && o.gstin).map(o => o.gstin));   // a 0% note to a customer billed as SEZ = SEZ note
+      lines.forEach(o => { if (o.ty !== 'Invoice' && !o.exp && !+o.rate && o.gstin && sezG.has(o.gstin)) o.exp = 'SEZ - Without GST'; }); }
+    Object.entries(branch).forEach(([nm, k]) => skipped.other.push(`${nm}: ${k} document(s) charging CGST / SGST to customers of another state — another GSTIN of the client (e.g. a branch); left out`));
+    skipped.month.amt = r2(skipped.month.amt);
+    return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: `SAP sales register — ${list.map(x => x.sh.name).join(', ')}` };
+  }
   function read(sheets, opts) {
+    { const ss = sapSheets(sheets); if (ss.length) { const x = fromSap(ss, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v171
     if (sheets.filter(s => invSheet(s.rows)).length >= Math.max(1, Math.ceil(sheets.filter(s => (s.rows || []).length > 5).length / 2))) { const x = fromInvoiceSheets(sheets, opts); if (x.lines.length || x.skipped.month.n) return x; }   // v166
     { const rs = rateSheet(sheets); if (rs && !sheets.some(s => isZoho(s.rows || []))) { const x = fromRateCols(rs, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v157
     const z = sheets.find(s => isZoho(s.rows || []));
@@ -9419,7 +9455,7 @@ const SALESIN = (() => {
     const ls = lineSheet(sheets); if (ls) { const lr = fromLines(ls, opts); if (lr.lines.length || lr.skipped.month.n) return lr; }   // v141
     return fromRegister((sheets[0] || {}).rows || [], opts);
   }
-  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, invSheet, fromInvoiceSheets, read };
+  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, invSheet, fromInvoiceSheets, sapSheets, fromSap, read };
 })();
 
 /* =====================================================================
@@ -10623,7 +10659,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v170';
+const APP_VER = 'jlr-shell-v171';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
