@@ -8139,6 +8139,18 @@ VIEWS.gst = async v => {
     await billsToSales(notes.map(l => ({ ...l })), 'credit / debit note line(s)');
     { const snap = rawSnap(f, sheets); if (snap) save({ reco: { ...(row.reco || {}), notesRaw: snap } }).catch(e0 => console.warn(e0)); }   // v165
   }
+  // v172: put the e-invoice number (with its series prefix) on the matching GSTR-1 entry rows
+  function einvRenum(list) {
+    const key = c.id + '|' + period, g = row.g1 || {};
+    const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
+    G1U.init(cur);
+    const M = new Map(list.split('~').filter(Boolean).map(s => { const [ty, bno, eno] = s.split('|'); return [ty + '|' + GR.normInv(bno), eno]; }));
+    clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
+    let n = 0; cur.sales.forEach(r => { const eno = r.no && M.get((r.ty || 'Invoice') + '|' + GR.normInv(r.no)); if (eno && r.no !== eno) { r.no = eno; n++; } });
+    if (!n) { cur.hist.pop(); toast('Nothing to change', true); return; }
+    cur.dirty = true; cur.last = G1U.snap(cur); g1Drafts[key] = cur; render();
+    toast(`${n} row${n > 1 ? 's' : ''} now carry the e-invoice number — press Save in GSTR-1 entry to keep it`);
+  }
   // v162: mark sales rows (type|number list) "Leave out of GSTR-1" — or report them again — in the GSTR-1 entry (unsaved, with undo)
   function einvMark(list, out) {
     const key = c.id + '|' + period, g = row.g1 || {};
@@ -8237,14 +8249,16 @@ VIEWS.gst = async v => {
     const sh = t => t === 'Invoice' ? 'Inv' : t === 'Credit Note' ? 'CN' : 'DN', dd = s => s ? fmtDate(s).slice(0, 6) : '';
     const cell = (b, e, k) => { const bv = b ? b[k] : null, evv = e ? e[k] : null, diff = bv != null && evv != null && Math.abs(bv - evv) > 1;
       return `<td class="num">${bv != null ? gst$(bv) : '—'}</td><td class="num ${diff ? 'late' : ''}">${evv != null ? gst$(evv) : '—'}</td>`; };
-    return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}
+    const RN = R.list.filter(x => x.renum && x.b && x.e);   // v172: matched only after dropping the e-invoice's series prefix
+    const rnNote = RN.length ? `<p class="note small" style="margin:0 0 6px"><b>${RN.length} document${RN.length > 1 ? 's' : ''} matched without the series prefix</b> — e.g. sales register <b>${esc(RN[0].b.no)}</b> = e-invoice <b>${esc(RN[0].e.no)}</b>. GSTR-1 must carry the number as on the e-invoice, or the portal shows both. <button class="btn sm" data-einvrn="${esc(RN.map(x => x.b.ty + '|' + x.b.no + '|' + x.e.no).join('~'))}">Use the e-invoice numbers in GSTR-1 (${RN.length})</button></p>` : '';
+    return `<div class="einv-cmp" style="margin-top:12px">${B.draft ? '<p class="note small" style="margin:0 0 6px">Compared with the GSTR-1 entry that is <b>not saved yet</b> — press Save in GSTR-1 entry to keep it.</p>' : ''}${rnNote}
       <p class="small ${bad ? 'late' : 'ok-t'}" style="margin:0">${bad ? `${bad} document${bad > 1 ? 's' : ''} to check` : 'All e-invoices match the sales register ✓'} · compared with the <b>${esc(B.src)}</b> (${B.rows.filter(b => b.need !== false && !b.opt).length} ${B.only ? 'B2B / SEZ invoices — from the portal list; exports and notes are matched when the portal list has them' : 'B2B / SEZ / export / note documents'}) and ${ev.rows.length} e-invoice document${ev.rows.length > 1 ? 's' : ''}${ev.other ? ` · ${ev.other} from other months left out` : ''}</p>
       <div class="rc-f" role="tablist">${K.map(k => `<button role="tab" aria-selected="${grEinvF === k}" class="rc-fb ${grEinvF === k ? 'on' : ''}" data-einvf="${k}">${EINV.ST[k]} · ${R.cnt[k]}</button>`).join('')}
         <span class="spacer"></span>${DEC && grEinvF !== 'out' ? `<button class="btn sm" data-einvout="${esc(L.filter(x => x.b).map(docsOf).join('~'))}" title="Leave every document in this list out of GSTR-1 (summary, JSON, Excel, draft 3B)">Leave all ${L.filter(x => x.b).length} out of GSTR-1</button>` : ''}${DEC && grEinvF === 'out' ? `<button class="btn sm" data-einvin="${esc(L.filter(x => x.b).map(docsOf).join('~'))}">Report all ${L.length} in GSTR-1 again</button>` : ''}<button class="btn sm" data-einvxl>Download Excel</button></div>
       ${EINV_TIP[grEinvF] ? `<p class="muted small" style="margin:0 0 6px">${EINV_TIP[grEinvF]}</p>` : ''}
       ${L.length ? `<div class="table-wrap"><table class="small"><thead><tr><th>Document</th><th>Customer</th><th>GSTIN (books / e-invoice)</th><th class="num">Taxable · books</th><th class="num">e-invoice</th><th class="num">Tax · books</th><th class="num">e-invoice</th>${DEC ? '<th>GSTR-1</th>' : ''}</tr></thead><tbody>
         ${L.slice(0, 300).map(x => { const d = x.b || x.e, g1 = x.b ? x.b.g : '', g2 = x.e ? x.e.g : '';
-          return `<tr><td>${sh(d.ty)} <b>${esc(d.no)}</b><div class="muted tiny">${dd((x.b || {}).d || (x.e || {}).d)}${x.e && x.e.irn ? ` · IRN …${esc(x.e.irn.slice(-8))}` : ''}${x.st === 'cxl' ? ` · <span class="late">reversed by ${x.cn.map(c => `${esc(c.no)} (${gst$(c.tx)})`).join(', ')}</span>` : ''}${x.st === 'tbl' ? ` · <span class="late">books: ${esc({ B2CS: 'B2C (others)', B2CL: 'B2C (large)', NIL: 'nil / exempt', CDNUR: 'note, unregistered' }[x.b.tb] || x.b.tb)}</span>` : ''}</div></td>
+          return `<tr><td>${sh(d.ty)} <b>${esc(x.renum ? x.e.no : d.no)}</b><div class="muted tiny">${dd((x.b || {}).d || (x.e || {}).d)}${x.e && x.e.irn ? ` · IRN …${esc(x.e.irn.slice(-8))}` : ''}${x.renum ? ` · <span class="warn-t">books: ${esc(x.b.no)}</span>` : ''}${x.st === 'cxl' ? ` · <span class="late">reversed by ${x.cn.map(c => `${esc(c.no)} (${gst$(c.tx)})`).join(', ')}</span>` : ''}${x.st === 'tbl' ? ` · <span class="late">books: ${esc({ B2CS: 'B2C (others)', B2CL: 'B2C (large)', NIL: 'nil / exempt', CDNUR: 'note, unregistered' }[x.b.tb] || x.b.tb)}</span>` : ''}</div></td>
             <td class="wrap">${esc((x.b && x.b.nm) || (x.e && x.e.nm) || '—')}</td>
             <td class="tiny">${esc(g1 || '—')}${g2 && g2 !== g1 ? `<div class="${g1 ? 'late' : ''}">${esc(g2)}</div>` : ''}</td>${cell(x.b, x.e, 'tx')}${cell(x.b, x.e, 'tax')}${DEC ? `<td class="nowrap">${!x.b ? '' : x.st === 'out' ? `<span class="muted small">Left out</span> <button class="link small" data-einvin="${esc(docsOf(x))}">Report</button>` : `<span class="small ok-t">Reported</span> <button class="link small" data-einvout="${esc(docsOf(x))}" title="${x.cn ? 'Leave the invoice and its credit note out of GSTR-1' : 'Leave this document out of GSTR-1'}">Leave out</button>`}</td>` : ''}</tr>`; }).join('')}
         </tbody></table></div>${L.length > 300 ? `<p class="muted small">Showing 300 of ${L.length} — download the Excel for all.</p>` : ''}` : '<div class="empty small">Nothing here.</div>'}
@@ -8317,6 +8331,7 @@ VIEWS.gst = async v => {
     if ('einvup' in d) { b.disabled = true; try { await einvUpload(); } catch (err) { toast(friendly(err), true); } finally { b.disabled = false; } return; }
     if (d.einvf) { grEinvF = d.einvf; render(); return; }
     if ('einvxl' in d) { einvExcel().catch(err => toast(friendly(err), true)); return; }
+    if (d.einvrn != null) { einvRenum(String(d.einvrn)); return; }   // v172
     if (d.einvout != null || d.einvin != null) { einvMark(String(d.einvout ?? d.einvin), d.einvout != null); return; }   // v162
     if ('einvclr' in d) { if (!confirm('Remove the e-invoice data for this month?')) return; const reco = { ...(row.reco || {}) }; delete reco.einv; await save({ reco }).catch(err => toast(friendly(err), true)); return; }
     if ('g1jsondl' in d) { g1JsonDownload(); return; }
@@ -8909,16 +8924,26 @@ const EINV = (() => {
     return { rows: [...map.values()], src };
   }
   const ST = { ok: 'Matched', amt: 'Amount differs', gst: 'GSTIN differs', tbl: 'In books as B2C / nil', noBook: 'E-invoice not in books', noEinv: 'No e-invoice', cxl: 'Reversed by credit note', cnl: 'Cancelled IRN in books', out: 'Left out of GSTR-1' };
+  // map of e-invoices by key, plus by the number after the last "/" (WHM001/262703816 → 262703816) when that is unique
+  function keyMap(E) { const m = new Map(), tc = new Map(), tl = e => { const x = String(e.no || '').match(/[\/\\]([^\/\\]+)$/); return x ? String(e.k || '').slice(0, 1) + '|' + x[1].toUpperCase().replace(/[^A-Z0-9]/g, '') : null; };
+    E.forEach(e => { m.set(e.k, e); const t = tl(e); if (t) tc.set(t, (tc.get(t) || 0) + 1); });
+    E.forEach(e => { const t = tl(e); if (t && tc.get(t) === 1 && !m.has(t)) m.set(t, e); }); return m; }
   function compare(E, B) {
     const bm = new Map(B.map(b => [b.k, b])), seen = new Set(), list = [];
+    // v172: the books may leave out the series prefix the e-invoice carries (WHM001/262703816 ↔ 262703816) — match on the part after the last "/" when that is unique
+    const tail = k => { const [t, no] = [k.slice(0, 1), k.slice(2)]; return t + '|' + no; };
+    const eTail = e => { const m = String(e.no || '').match(/[\/\\]([^\/\\]+)$/); return m ? (e.k.slice(0, 1) + '|' + m[1].toUpperCase().replace(/[^A-Z0-9]/g, '')) : null; };
+    const tc = new Map(); E.forEach(e => { const t = eTail(e); if (t) tc.set(t, (tc.get(t) || 0) + 1); });
     E.forEach(e => {
-      const b = bm.get(e.k); if (b) seen.add(e.k);
+      let b = bm.get(e.k);
+      if (!b) { const t = eTail(e); if (t && tc.get(t) === 1) { const c = bm.get(t); if (c && !seen.has(c.k)) { b = c; e.viaTail = true; } } }
+      if (b) seen.add(b.k);
       if (e.cnl) { if (b) list.push({ st: 'cnl', e, b }); return; }
       if (!b) { list.push({ st: 'noBook', e }); return; }
       if (b.out) { list.push({ st: 'out', e, b }); return; }   // v162
       if (b.need === false) { list.push({ st: 'tbl', e, b }); return; }   // v146: e-invoice exists, but the sales row went to B2CS / B2CL / nil (export / SEZ / GSTIN not marked)
       const st = e.g && b.g && e.g !== b.g ? 'gst' : Math.abs(e.tx - b.tx) > 1 || Math.abs(e.tax - b.tax) > 1 ? 'amt' : 'ok';
-      list.push({ st, e, b });
+      list.push({ st, e, b, ...(e.viaTail ? { renum: true } : {}) });
     });
     // v161: an invoice with no e-invoice that a credit note in the books reverses in full (note's "original invoice no") = cancelled through a credit note
     const NI = v => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, ''), byOno = new Map();
@@ -8963,7 +8988,7 @@ const EINV = (() => {
     }
     return null;
   }
-  return { isFile, read, books, compare, ST, key, hsn, tallyHsn };
+  return { isFile, read, books, compare, keyMap, ST, key, hsn, tallyHsn };
 })();
 
 const SALESIN = (() => {
@@ -10006,7 +10031,7 @@ async function fillGstWorkings(XP, templateBytes, data) {
     if (!lines.length) continue;
     turnover[mi] = r2(lines.reduce((a, l) => a + l.signedTx, 0));
     // v136: "Available in E invoice" — from the e-invoice data saved in GST review (Excel from the portal / GSTR-1 B2B list)
-    const ev = (m.reco || {}).einv, eMap = new Map(((ev && ev.rows) || []).map(x => [x.k, x]));
+    const ev = (m.reco || {}).einv, eMap = EINV.keyMap((ev && ev.rows) || []);   // v172: also by the part after the series prefix
     const einvOf = l => {
       if (!/^(B2B|SEZWP|SEZWOP|EXPWP|EXPWOP|DE)$/.test(l.st) || / — total \(/.test(l.no)) return 'NA';   // B2C / totals: e-invoice not applicable
       if (!ev) return undefined;                                                                          // no e-invoice data for the month — left blank
@@ -10325,7 +10350,7 @@ async function fillGstWorkings(XP, templateBytes, data) {
       head(sr, 4, HS); let r = 5;
       for (const m of TM) {
         const T = (m.reco.tally || {}), L = T.sales || []; if (!L.length) continue;
-        const mName = GW_MONTHS[mIdx(m.period)], ev = (m.reco || {}).einv, eMap = new Map(((ev && ev.rows) || []).map(x => [x.k, x]));
+        const mName = GW_MONTHS[mIdx(m.period)], ev = (m.reco || {}).einv, eMap = EINV.keyMap((ev && ev.rows) || []);   // v172: also by the part after the series prefix
         const G = new Map(); if (m.g1 && (m.g1.sales || []).length) G1.calcSales(m.g1.sales, own, data.client.gstin, m.g1).filter(o => o.x && o.x.ok).forEach(({ row: s0, x }) => { const k = EINV.key(x.type, s0.no); G.set(k, r2((G.get(k) || 0) + x.sign * x.amt)); });
         const first = r, seen = new Set();
         const rows = L.map(x => { const cn = x.ty === 'Credit Note', sg = cn ? -1 : 1, k = EINV.key(x.ty, x.no); seen.add(k);
@@ -10659,7 +10684,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v171';
+const APP_VER = 'jlr-shell-v172';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
