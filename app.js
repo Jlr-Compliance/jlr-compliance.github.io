@@ -9753,17 +9753,17 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         ${s.docs.filter(d => d.total).flatMap(d => (d.series && d.series.length ? d.series : [d]).map(x => ({ ...x, nat: d.nat }))).map(d => `<tr><td>${esc(d.nat)}</td><td>${esc(d.from)}</td><td>${esc(d.to)}</td><td class="r">${d.total}</td><td class="r">${d.cancelled || 0}</td><td class="r">${d.net}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">—</td></tr>'}</tbody></table></div>`;
   }
   // v152: type the HSN summary (Table 12) by hand — starts from what is shown now; saved as D.hsnB2B / D.hsnB2C with source "manual entry"
-  function hsnManual(s) {
+  function hsnManual(s, focusK) {   // v175: focusK = the HSN row to edit (Edit button on the HSN tab)
     const r2 = GR.r2, n = v => { const x = GR.amt(v); return isFinite(x) ? x : 0; };
-    let L = Object.entries(s.hsn).map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return { tb, hsn: h, desc: x.desc || '', rt: +r || 0, uqc: u || 'NA', q: u === 'NA' ? '' : x.q, t: x.t, ig: x.ig, cg: x.cg, sg: x.sg, cs: x.cs }; });
+    let L = Object.entries(s.hsn).map(([k, x]) => { const [tb, h, r, u] = k.split('|'); return { k, tb, hsn: h, desc: x.desc || '', rt: +r || 0, uqc: u || 'NA', q: u === 'NA' ? '' : x.q, t: x.t, ig: x.ig, cg: x.cg, sg: x.sg, cs: x.cs }; });
     if (!L.length) L = [{ tb: 'B2B', rt: 18, uqc: 'NA' }];
     const RT = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
     const sel = (f, opts, v, w) => `<select data-mf="${f}" style="width:${w}px;min-width:${w}px;padding-right:22px">${opts.map(o => `<option ${String(o) === String(v) ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
     const inp = (f, v, w, num) => `<input data-mf="${f}" value="${esc(v ?? '')}" style="width:${w}px" ${num ? 'inputmode="decimal" class="r"' : ''} autocomplete="off">`;
-    const rowH = (e, i) => `<tr data-mi="${i}"><td>${sel('tb', ['B2B', 'B2C'], e.tb, 84)}</td><td>${inp('hsn', e.hsn, 84)}</td><td>${inp('desc', e.desc, 130)}</td><td>${sel('rt', RT, e.rt, 64)}</td>
+    const rowH = (e, i) => `<tr data-mi="${i}"${focusK && e.k === focusK ? ' class="hl-row" style="background:var(--amber-soft,#fff4d6)"' : ''}><td>${sel('tb', ['B2B', 'B2C'], e.tb, 84)}</td><td>${inp('hsn', e.hsn, 84)}</td><td>${inp('desc', e.desc, 130)}</td><td>${sel('rt', RT, e.rt, 64)}</td>
       <td>${sel('uqc', ['NA', ...G1L.uqc.filter(x => x !== 'NA')], e.uqc || 'NA', 96)}</td><td>${inp('q', e.q, 70, 1)}</td><td>${inp('t', e.t, 100, 1)}</td><td>${inp('ig', e.ig, 84, 1)}</td><td>${inp('cg', e.cg, 84, 1)}</td><td>${inp('sg', e.sg, 84, 1)}</td><td>${inp('cs', e.cs, 64, 1)}</td>
       <td><button class="link small" data-mtax="${i}" title="Work out the tax from taxable × rate">₹ tax</button> <button class="link small danger-t" data-mdel="${i}" aria-label="Remove row">×</button></td></tr>`;
-    const m = modal('Enter HSN summary (Table 12) manually', `<p class="muted small">One row per HSN / SAC + rate (+ unit), separately for B2B and B2C. Quantity is not needed for services (UQC NA). <b>₹ tax</b> works out IGST or CGST + SGST from taxable × rate — choose inter-state or intra-state below. What you save here replaces the HSN worked out from the sales rows for that table (B2B and / or B2C).</p>
+    const m = modal(focusK ? 'Edit HSN summary (Table 12)' : 'Edit / enter HSN summary (Table 12)', `<p class="muted small">One row per HSN / SAC + rate (+ unit), separately for B2B and B2C. Quantity is not needed for services (UQC NA). <b>₹ tax</b> works out IGST or CGST + SGST from taxable × rate — choose inter-state or intra-state below. What you save here replaces the HSN worked out from the sales rows for that table (B2B and / or B2C).</p>
       <div class="toolbar" style="margin:4px 0"><label class="small">Tax for “₹ tax” <select data-mio style="width:auto"><option value="intra">Intra-state (CGST + SGST)</option><option value="inter">Inter-state (IGST)</option></select></label><span class="spacer"></span><span class="small" data-mtot></span></div>
       <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th>Description</th><th>Rate %</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th><th></th></tr></thead><tbody data-mrows></tbody></table></div>
       <div class="toolbar" style="margin-top:6px"><button class="btn sm" data-madd>+ Row</button></div>`, { wide: true, saveText: 'Use this HSN summary', onSave: () => {
@@ -9786,6 +9786,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
         if (inter) { x.ig = r2(t * rt / 100); x.cg = 0; x.sg = 0; } else { x.ig = 0; x.cg = r2(t * rt / 200); x.sg = r2(t * rt / 200); } drawM(); } });
     $('[data-madd]', tb.closest('.modal')).addEventListener('click', () => { L.push({ tb: 'B2B', rt: 18, uqc: 'NA' }); drawM(); });
     drawM();
+    if (focusK) { const tr = $('.hl-row', tb); if (tr) { tr.scrollIntoView({ block: 'center' }); const i = $('[data-mf="hsn"]', tr); if (i) { i.focus(); i.select(); } } }
   }
   function drawHsn() {
     const s = sm(), E = Object.entries(s.hsn).sort(), blank = E.filter(([k]) => !k.split('|')[1]);
@@ -9800,15 +9801,16 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       ? `<div class="note small">${[part('B2B'), part('B2C')].filter(Boolean).join('<br>')}<br><button class="link" data-hsnrows>Use sales rows instead</button></div>`
       : ev.hsn && ev.hsn.length ? `<div class="note small">The e-invoice Excel uploaded in step 1 (${esc(ev.file || '')}) has the <b>B2B HSN summary</b> — ${ev.hsn.length} row(s), taxable ${gst$(ev.hsn.reduce((a, e) => a + n(e.t), 0))}. <button class="btn sm primary" data-hsneinv>Use it for B2B</button></div>` : '';
     const uq = (sel) => `<select data-hsnu style="width:auto">${['', 'NA', ...G1L.uqc.filter(x => x !== 'NA')].map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u === 'NA' ? 'NA (services)' : u || '— unit —'}</option>`).join('')}</select>`;
-    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item. <button class="btn sm" data-hsnman title="Type the HSN summary yourself (B2B and B2C) — it replaces the HSN worked out from the sales rows">Enter HSN manually…</button> <button class="btn sm" data-hsnfile>B2B HSN from e-invoice Excel…</button> <button class="btn sm primary" data-hsnlive title="Reads the month's Sales and Credit Note vouchers from Tally Prime on this computer (JLR add-on)">HSN from Tally (live)</button> <button class="btn sm" data-hsntally title="Tally Prime: Display → Statutory reports → GST → GSTR-1 → HSN/SAC Summary → Alt+E (Export) → Excel">HSN from Tally report (Excel)…</button></p>
+    body.innerHTML = `<p class="muted small">Table 12 — fills itself from the sales rows (HSN / SAC, rate, unit, quantity). B2B and B2C are shown separately, as the portal asks. Sales read <b>From Tally</b> bring the HSN, quantity and unit of each stock item. <button class="btn sm" data-hsnman title="Edit or type the HSN summary (B2B and B2C) — it replaces the HSN worked out from the sales rows">Edit / enter HSN…</button> <button class="btn sm" data-hsnfile>B2B HSN from e-invoice Excel…</button> <button class="btn sm primary" data-hsnlive title="Reads the month's Sales and Credit Note vouchers from Tally Prime on this computer (JLR add-on)">HSN from Tally (live)</button> <button class="btn sm" data-hsntally title="Tally Prime: Display → Statutory reports → GST → GSTR-1 → HSN/SAC Summary → Alt+E (Export) → Excel">HSN from Tally report (Excel)…</button></p>
       ${src}${blank.length ? `<div class="note warn small"><b>${blank.length} group(s) have no HSN.</b> Type the HSN / SAC (and unit, quantity if you have them) and press <b>Apply</b> — it is put on every sales row of that group. Then Save.</div>` : ''}
-      <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="gr-t"><thead><tr><th>B2B / B2C</th><th>HSN / SAC</th><th class="r">Rate</th><th>UQC</th><th class="r">Qty</th><th class="r">Taxable</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th><th></th></tr></thead><tbody>
         ${E.map(([k, x]) => { const [tb, h, r, u] = k.split('|');
           const hc = h ? esc(h) + (x.desc ? `<div class="muted small">${esc(x.desc)}</div>` : '') : `<span style="white-space:nowrap"><input data-hsnh placeholder="HSN / SAC" inputmode="numeric" maxlength="8" style="width:96px"> ${uq(u === 'NA' ? '' : u)} <input data-hsnq placeholder="Qty" inputmode="decimal" style="width:70px"> <button class="btn sm" data-hsnset="${esc(k)}">Apply</button></span>`;
-          return `<tr${h ? '' : ' class="warn-row"'}><td>${tb}</td><td>${hc}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${u === 'NA' ? '' : fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
+          return `<tr${h ? '' : ' class="warn-row"'}><td>${tb}</td><td>${hc}</td><td class="r">${r}%</td><td>${esc(u)}</td><td class="r">${u === 'NA' ? '' : fmt(x.q)}</td><td class="r">${fmt(x.t)}</td><td class="r">${fmt(x.ig)}</td><td class="r">${fmt(x.cg)}</td><td class="r">${fmt(x.sg)}</td><td class="r">${fmt(x.cs)}</td><td>${h ? `<button class="link small" data-hsnedit="${esc(k)}" title="Edit this HSN row (HSN, description, rate, unit, quantity, amounts)">✎ Edit</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="11" class="muted">No sales rows yet</td></tr>'}</tbody></table></div>`;
     const useE = (L, how) => { D.hsnB2B = L.map(e => ({ ...e })); D.hsnSrc = { ...(D.hsnSrc || {}), B2B: how }; dirty(); draw(); toast(`B2B HSN: ${L.length} row(s) from ${how} — Save to keep it`); };
     $$('[data-hsneinv]', body).forEach(b => b.addEventListener('click', () => useE(ev.hsn, 'e-invoice Excel (GST portal)')));
     $$('[data-hsnman]', body).forEach(b => b.addEventListener('click', () => hsnManual(s)));   // v152
+    $$('[data-hsnedit]', body).forEach(b => b.addEventListener('click', () => hsnManual(s, b.dataset.hsnedit)));   // v175: edit one row
     $$('[data-hsnrows]', body).forEach(b => b.addEventListener('click', () => { D.hsnB2B = null; D.hsnB2C = null; D.hsnSrc = {}; dirty(); draw(); toast('HSN worked out from the sales rows again — Save to keep it'); }));
     $$('[data-hsnfile]', body).forEach(b => b.addEventListener('click', async () => {
       const f = await pickFile('.xlsx,.xls'); if (!f) return;
@@ -10668,7 +10670,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v174';
+const APP_VER = 'jlr-shell-v175';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
