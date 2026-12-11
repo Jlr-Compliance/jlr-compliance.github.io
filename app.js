@@ -8034,6 +8034,22 @@ VIEWS.gst = async v => {
   // sales file → GSTR-1 entry (check there, Save pushes it to the draft GSTR-3B)
   async function salesToG1(f) {
     let sheets = await readSheets(f);
+    // v177: the firm's own GSTR-1 entry template (sheets Setup + Sales, "Invoice / Note no" in row 4) uploaded here → read it like "Upload filled template"
+    { const nm = x => sheets.find(s => String(s.name || '').trim().toLowerCase() === x), S = nm('sales');
+      if (S && nm('setup') && (S.rows || []).slice(0, 6).some(r => (r || []).some(v => /^invoice\s*\/\s*note no/i.test(String(v ?? '').trim())))) {
+        const g = G1.fromWorkbook(sheets);
+        if (g.error) { toast(g.error, true); return false; }
+        if (!g.sales.length && !g.amend.length && !g.adv.length) { toast('The GSTR-1 entry template has no rows filled in', true); return false; }
+        if (g.gstin && c.gstin && g.gstin !== c.gstin && !confirm(`The template's Setup sheet has GSTIN ${g.gstin}, but this client is ${c.gstin}. Use it anyway?`)) return false;
+        const key = c.id + '|' + period, g0 = row.g1 || {};
+        const cur = g1Drafts[key] || { sales: (g0.sales || []).map(x => ({ ...x })), amend: (g0.amend || []).map(x => ({ ...x })), adv: (g0.adv || []).map(x => ({ ...x })), b2cs: (g0.b2cs || []).map(x => ({ ...x })), docs: (g0.docs || []).map(x => ({ ...x })), hsnB2B: g0.hsnB2B || null, hsnB2C: g0.hsnB2C || null, hsnSrc: g0.hsnSrc || {} };
+        G1U.init(cur);
+        if ((cur.sales.some(r => Object.keys(r).length) || cur.amend.some(r => Object.keys(r).length)) && !confirm('This is a filled GSTR-1 entry template. Replace the rows already in GSTR-1 entry with its rows?')) return false;
+        clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));
+        Object.assign(cur, { sales: g.sales, amend: g.amend, adv: g.adv, docs: g.docs.length ? g.docs : cur.docs }); cur.dirty = true; cur.last = G1U.snap(cur); g1Drafts[key] = cur;
+        grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
+        toast(`GSTR-1 entry template: ${g.sales.length} sales, ${g.amend.length} amendment, ${g.adv.length} advance rows loaded — check, then Save`); return true;
+      } }
     const B = SALESIN.branches(sheets);
     if (B && B.list.length > 1) {   // v141: one register for several branches / GSTINs — read only this company's branch
       const key = 'jlr-sales-branch-' + c.id; let saved = []; try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch { saved = []; }
@@ -10732,7 +10748,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v176';
+const APP_VER = 'jlr-shell-v177';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
