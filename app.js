@@ -8096,10 +8096,26 @@ VIEWS.gst = async v => {
     const key = c.id + '|' + period, g = row.g1 || {};
     const cur = g1Drafts[key] || { sales: (g.sales || []).map(x => ({ ...x })), amend: (g.amend || []).map(x => ({ ...x })), adv: (g.adv || []).map(x => ({ ...x })), b2cs: (g.b2cs || []).map(x => ({ ...x })), docs: (g.docs || []).map(x => ({ ...x })), hsnB2B: g.hsnB2B || null, hsnB2C: g.hsnB2C || null, hsnSrc: g.hsnSrc || {}, dirty: false };
     G1U.init(cur);
-    if (cur.sales.some(r => Object.keys(r).length) && !confirm('Replace the sales rows already in GSTR-1 entry with these?')) return false;
+    // v176: rows already there → add this file to them (same document no skipped, "/26-27" ignored) or replace them
+    let addMode = false, addNote = '';
+    const have = cur.sales.filter(r => Object.keys(r).length);
+    if (have.length) {
+      const K = r => (r.ty || 'Invoice')[0] + '|' + GR.cleanInv(r.no), hm = new Map(have.map(r => [K(r), r]));
+      const fresh = res.lines.filter(x => !hm.has(K(x))), dup = res.lines.filter(x => hm.has(K(x)));
+      const dif = dup.filter(x => { const h = hm.get(K(x)); return Math.abs((+h.tx || 0) - (+x.tx || 0)) > 1 || (+h.rate || 0) !== (+x.rate || 0); });
+      const pick = await new Promise(res0 => { const m = modal('GSTR-1 entry already has sales rows', `<p style="margin-top:0"><b>${esc(f.name)}</b> — ${res.lines.length} line(s). GSTR-1 entry already has <b>${have.length}</b> row(s).</p>
+        <div class="gr-box" style="padding:10px 12px"><b>Add to them</b> <span class="muted small">— for a second file of the same month (e.g. service bills after the Tally sales ledger).</span><br><span class="small">${fresh.length} new line(s) (taxable ${gst$(fresh.reduce((a, x) => a + (+x.tx || 0), 0))}) will be added. ${dup.length ? `<b>${dup.length}</b> already there (same document no; "/26-27" ignored) are skipped${dif.length ? ` — <b class="late">${dif.length} with a different amount / rate</b>: ${dif.slice(0, 8).map(x => { const h = hm.get(K(x)); return esc(`${x.no} file ${gst$(x.tx)} · entry ${gst$(h.tx)}`); }).join('; ')}${dif.length > 8 ? '…' : ''} (the row already in GSTR-1 entry is kept — check with the client)` : ''}.` : ''}</span></div>
+        <div class="gr-box" style="padding:10px 12px;margin-top:8px"><b>Replace them</b> <span class="muted small">— this file is the full / corrected register.</span></div>`,
+        { saveText: `Add ${fresh.length} to them`, extra: '<button class="btn" data-rep>Replace them</button>', onSave: () => { res0('add'); } });
+        $('[data-rep]', m.el).onclick = () => { res0('replace'); m.close(); };
+        $$('[data-x]', m.el).forEach(b => b.addEventListener('click', () => res0(null)));
+        m.el.addEventListener('mousedown', e => { if (e.target === m.el) res0(null); }); });
+      if (!pick) return false;
+      if (pick === 'add') { addMode = true; res.lines = fresh; addNote = `${fresh.length} line(s) added${dup.length ? ` · ${dup.length} already there skipped` : ''}${dif.length ? ` · ${dif.length} differ in amount — check: ${dif.slice(0, 5).map(x => x.no).join(', ')}` : ''}`; }
+    }
     clearTimeout(cur.tm); cur.burst = false; cur.hist.push(G1U.snap(cur));   // v70: the upload can be undone in GSTR-1 entry
     { const isT = x => x.src === 'portal' && /^B2CS-/.test(String(x.no || ''));   // v170: B2CS totals from a GSTR-1 Excel go to the B2CS tab
-      cur.sales = res.lines.filter(x => !isT(x)).map(x => ({ ...x }));
+      cur.sales = [...(addMode ? have : []), ...res.lines.filter(x => !isT(x)).map(x => ({ ...x }))];
       const T = res.lines.filter(isT).map(x => ({ state: x.state || '', rate: x.rate, tx: x.tx, ...(x.cess ? { cess: x.cess } : {}) }));
       cur.b2cs = T.length ? T : (cur.b2cs || []); }
     if (res.hsn && (res.hsn.B2B || res.hsn.B2C)) { cur.hsnB2B = res.hsn.B2B || null; cur.hsnB2C = res.hsn.B2C || null; cur.hsnSrc = { ...(res.hsn.B2B ? { B2B: 'GSTR-1 Excel (' + f.name + ')' } : {}), ...(res.hsn.B2C ? { B2C: 'GSTR-1 Excel (' + f.name + ')' } : {}) }; }   // v169
@@ -8107,7 +8123,7 @@ VIEWS.gst = async v => {
     cur.dirty = true; cur.last = G1U.snap(cur); cur.up = res.lines.map(x => ({ no: x.no, name: x.name, nil: x.nil || '', exp: x.exp || '' })); g1Drafts[key] = cur;
     grTab = 'g1'; grOv = false; grPos = null; g1Tab = 'sales'; render();
     { const snap = rawSnap(f, sheets); if (snap) save({ reco: { ...(row.reco || {}), salesRaw: snap } }).catch(e0 => console.warn(e0)); }   // v165: for the "Sales Register (as received)" sheet
-    toast(`${C.length} lines loaded into GSTR-1 entry — check, then Save`); return true;
+    toast(addMode ? `${addNote} — check, then Save` : `${C.length} lines loaded into GSTR-1 entry — check, then Save`, addMode && /differ/.test(addNote)); return true;
   }
   // v149: the client's own invoices read by the bill reader → added to the GSTR-1 entry (unsaved), like an upload
   async function billsToSales(lines, lbl) {
@@ -9266,7 +9282,7 @@ const SALESIN = (() => {
   }
   // ---- v141: line-wise sales register from an ERP (e.g. freight / logistics software): one row per invoice line, own rate per row ----
   const LH = { no: ['voucher #', 'voucher no', 'invoice no', 'invoice number', 'bill no', 'document no', 'doc no'], d: ['voucher date', 'invoice date', 'bill date', 'document date', 'date'],
-    n: ['party name', 'customer name', 'buyer name', 'party', 'customer'], g: ['gst no', 'gstin', 'customer gstin', 'party gstin', 'gstin uin', 'gst number'],
+    n: ['party name', 'customer name', 'buyer name', 'party', 'customer', 'supplier name', 'name', 'particulars'], g: ['gst no', 'gstin', 'customer gstin', 'party gstin', 'gstin uin', 'gst number'],
     tx: ['taxable value', 'taxable amount'], nt: ['non taxable', 'non taxable value', 'non taxable amount'], rate: ['rate', 'gst rate', 'tax rate', 'rate %', 'gst %'],
     cg: ['cgst', 'cgst amount'], sg: ['s ugst', 'sgst', 'sgst ugst', 'sgst utgst', 'utgst', 'sgst amount'], ig: ['igst', 'igst amount'], cs: ['cess'], pos: ['place of supply'],
     vt: ['voucher', 'document type', 'doc type', 'voucher type name'], cur: ['curr', 'currency'], rc: ['rcm y n', 'rcm', 'reverse charge'], br: ['branch'] };
@@ -9288,7 +9304,9 @@ const SALESIN = (() => {
       if (/^\d{2}[A-Z0-9]{13}$/.test(g)) base.gstin = g; else if (!foreign && pc && stateOf(pc)) base.state = stateOf(pc).trim();
       if (/^y/i.test(String(get('rc') ?? '').trim())) base.rc = 'Yes';
       const tax = cg + sg + ig;
-      if (tx) { const o = { ...base, tx: r2(tx), rate: nearRate(Math.abs(rate0) || (tax / tx * 100)) }; if (cs) o.cess = cs; if (foreign) o.exp = ig ? 'Export - With GST' : 'Export - Without GST'; lines.push(o); }
+      let pr = Math.abs(rate0); if (pr > 0 && pr < 1 && tx && tax && Math.abs(tax - tx * pr) <= Math.max(1, tx * 0.01)) pr *= 100;   // v176: rate typed as a fraction (0.18 = 18%)
+      if (tx && tax && pr && Math.abs(tax - tx * pr / 100) > Math.max(1, tx * 0.01)) pr = tax / tx * 100;   // the tax in the file decides when the rate column disagrees
+      if (tx) { const o = { ...base, tx: r2(tx), rate: nearRate(pr || (tax / tx * 100)) }; if (cs) o.cess = cs; if (foreign) o.exp = ig ? 'Export - With GST' : 'Export - Without GST'; lines.push(o); }
       if (nt) { ntSeen.n++; ntSeen.amt += nt;
         if (foreign) lines.push({ ...base, tx: r2(nt), rate: 0, exp: 'Export - Without GST' });                // overseas invoice in foreign currency → export
         else if (opts.nt === 'add') lines.push({ ...base, tx: r2(nt), rate: 0, nt: 1 });                       // v142: part of the invoice value — 0% line (check with e-invoice)
@@ -9469,7 +9487,51 @@ const SALESIN = (() => {
     skipped.month.amt = r2(skipped.month.amt);
     return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: `SAP sales register — ${list.map(x => x.sh.name).join(', ')}` };
   }
+  // ---- v176: Tally ledger export (Display → Account Books → Ledger → a Sales ledger, with columns): "Ledger Account" title rows, then
+  // Date · Particulars · (Buyer) · Voucher Type · Voucher No. · GSTIN/UIN · Quantity · Value · Gross Total · <sales ledger> · Output CGST@ 9% · Output SGST@ 9% · Round Off · Transport …
+  // One sheet per sales ledger (Sales - GST, Sales - IGST @ 18% …); other sheets of the file (Suspense A/c, party ledgers) are not sales and are left alone.
+  const TX_COL = /\b(cgst|sgst|igst|utgst)\b/, CESS_COL = /\bcess\b/;
+  const tlHead = r => { const h = (r || []).map(P); return (h.includes('voucher no') || h.includes('vch no')) && h.includes('value') && h.some(x => TX_COL.test(x)); };
+  const tlSheets = sheets => sheets.map(sh => { const R = sh.rows || []; const r = R.slice(0, 15).findIndex(tlHead); return r >= 0 ? { sh, r } : null; }).filter(Boolean);
+  function fromTallyLedger(list, opts = {}) {
+    const own = String(opts.gstin || '').toUpperCase().slice(0, 2), lines = [], skipped = { month: { n: 0, amt: 0 }, other: [] }; let fileTax = 0, unregIg = 0;
+    const exact = (t, tax) => t > 0 && RATES.some(r => r && Math.abs(tax - t * r / 100) <= Math.max(0.05, t * 0.0001));
+    for (const { sh, r: hr } of list) {
+      const R = sh.rows, H = R[hr].map(P), ix = (...nm) => { for (const x of nm) { const k = H.indexOf(x); if (k >= 0) return k; } return -1; };
+      const C = { d: ix('date'), n: ix('particulars'), b: ix('buyer supplier', 'buyer'), vt: ix('voucher type', 'vch type'), no: ix('voucher no', 'vch no'), g: ix('gstin uin', 'gstin'), q: ix('quantity'), v: ix('value'), gt: ix('gross total') };
+      const known = new Set(Object.values(C).filter(j => j >= 0));
+      const taxJ = H.map((h, j) => TX_COL.test(h) && !/^sales\b/.test(h) && !known.has(j) ? j : -1).filter(j => j >= 0), cessJ = H.map((h, j) => CESS_COL.test(h) && !known.has(j) ? j : -1).filter(j => j >= 0);
+      const igJ = taxJ.filter(j => /igst/.test(H[j]));
+      // other ledgers in the voucher (Transport, Courier, Training charges …) — not the sales ledger itself (same amount as Value) and not round off
+      const extraJ = H.map((h, j) => h && !known.has(j) && !taxJ.includes(j) && !cessJ.includes(j) && !/round ?off|^sales\b/.test(h) && h !== P(sh.name) ? j : -1).filter(j => j >= 0);
+      let extraLeft = 0, extraIn = 0, nSheet = 0;
+      for (let i = hr + 1; i < R.length; i++) {
+        const row = R[i] || [], get = k => C[k] >= 0 ? row[C[k]] : '', no = String(get('no') ?? '').trim();
+        if (!no || /grand total|^total/i.test(String(get('n') ?? ''))) continue;
+        const vt = String(get('vt') ?? '').trim(), ty = /credit/i.test(vt) ? 'Credit Note' : /debit/i.test(vt) ? 'Debit Note' : 'Invoice';
+        const v = Math.abs(n(get('v'))), tax = taxJ.reduce((a, j) => a + Math.abs(n(row[j])), 0), ig = igJ.reduce((a, j) => a + Math.abs(n(row[j])), 0), cs = cessJ.reduce((a, j) => a + Math.abs(n(row[j])), 0);
+        const ex = extraJ.reduce((a, j) => a + Math.abs(n(row[j])), 0);
+        const d = xdate(get('d'));
+        let tx = v; if (ex && tax && !exact(v, tax) && exact(v + ex, tax)) { tx = v + ex; extraIn += ex; } else if (ex) extraLeft += ex;   // other ledger taxed with the sale (tax = rate × value + charges)
+        if (!tx && !tax) continue;
+        if (opts.month && d && d.slice(0, 7) !== opts.month) { skipped.month.n++; skipped.month.amt += tx; continue; }
+        const g = String(get('g') ?? '').replace(/\s/g, '').toUpperCase();
+        const o = { src: 'tally', d: d || '', no, ty, name: String(get('b') || get('n') || '').trim(), tx: r2(tx), rate: nearRate(tx ? tax / tx * 100 : 0) };
+        if (/^\d{2}[A-Z0-9]{13}$/.test(g)) o.gstin = g;
+        else if (ig && own) { o.state = 'SELECT STATE (IGST)'; unregIg++; }   // inter-state sale to an unregistered customer — the ledger has no place of supply
+        if (cs) o.cess = r2(cs);
+        fileTax += (ty === 'Credit Note' ? -1 : 1) * tax; lines.push(o); nSheet++;
+      }
+      if (extraIn) skipped.other.push(`${sh.name}: other charges ${r2(extraIn)} added to taxable value where the GST was charged on them too`);
+      if (extraLeft) skipped.other.push(`${sh.name}: other charges ${r2(extraLeft)} (${extraJ.map(j => R[hr][j]).join(', ')}) not taxed — left out of taxable value`);
+      skipped.other.push(`${sh.name}: ${nSheet} voucher(s)`);
+    }
+    if (unregIg) skipped.other.push(`${unregIg} unregistered customer invoice(s) with IGST — choose the customer's State in GSTR-1 entry (shown in red)`);
+    skipped.month.amt = r2(skipped.month.amt);
+    return { lines, skipped, fileTax: r2(Math.abs(fileTax)), source: `Tally ledger — ${list.map(x => x.sh.name).join(', ')}` };
+  }
   function read(sheets, opts) {
+    { const tl = tlSheets(sheets); if (tl.length) { const x = fromTallyLedger(tl, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v176
     { const ss = sapSheets(sheets); if (ss.length) { const x = fromSap(ss, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v171
     if (sheets.filter(s => invSheet(s.rows)).length >= Math.max(1, Math.ceil(sheets.filter(s => (s.rows || []).length > 5).length / 2))) { const x = fromInvoiceSheets(sheets, opts); if (x.lines.length || x.skipped.month.n) return x; }   // v166
     { const rs = rateSheet(sheets); if (rs && !sheets.some(s => isZoho(s.rows || []))) { const x = fromRateCols(rs, opts); if (x.lines.length || x.skipped.month.n) return x; } }   // v157
@@ -9479,7 +9541,7 @@ const SALESIN = (() => {
     const ls = lineSheet(sheets); if (ls) { const lr = fromLines(ls, opts); if (lr.lines.length || lr.skipped.month.n) return lr; }   // v141
     return fromRegister((sheets[0] || {}).rows || [], opts);
   }
-  return { branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, invSheet, fromInvoiceSheets, sapSheets, fromSap, read };
+  return { tlSheets, fromTallyLedger, branches, onlyBranches, lineSheet, fromLines, splitByItems, uqcOf, isZoho, fromZoho, fromRegister, fromWorkings, isWorkings, isPortal, fromPortal, fromErp, erpSheet, zbSheet, fromZohoBlocks, fromWorkbook, rateSheet, fromRateCols, invSheet, fromInvoiceSheets, sapSheets, fromSap, read };
 })();
 
 /* =====================================================================
@@ -10670,7 +10732,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v175';
+const APP_VER = 'jlr-shell-v176';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
