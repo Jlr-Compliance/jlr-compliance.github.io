@@ -12320,16 +12320,23 @@ function g1JsonDialog(D, c, period, einv) {
   const C = G1.calcSales(D.sales || [], own, c.gstin, D).filter(o => o.x && (o.x.ok || !o.x.out));
   const docs = new Map();
   C.forEach(({ row: r, x }) => { const ty = r.ty || 'Invoice', k = (r.src === 'b2cs' ? 'T' : ty[0]) + '|' + U(r.no);
-    const d = docs.get(k) || { k, ty: r.src === 'b2cs' ? 'B2CS total' : ty, no: String(r.no || ''), d: r.d || '', nm: r.name || '', g: U(r.gstin), tb: x.table, tx: 0, err: '', b2cs: r.src === 'b2cs' };
-    d.tx += (x.amt || 0); if (!x.ok) d.err = x.check; docs.set(k, d); });
+    const d = docs.get(k) || { k, ty: r.src === 'b2cs' ? 'B2CS total' : ty, no: String(r.no || ''), d: r.d || '', nm: r.name || '', g: U(r.gstin), tb: x.table, tx: 0, tax: 0, err: '', b2cs: r.src === 'b2cs' };
+    d.tx += (x.amt || 0); d.tax += (x.ig || 0) + (x.cg || 0) + (x.sg || 0); if (!x.ok) d.err = x.check; docs.set(k, d); });
   const L = [...docs.values()];
   L.forEach(d => { if (!em || d.b2cs) return; const e = em.get(EINV.key(d.ty, d.no)); if (!e) return; d.e = e;
-    d.fixNo = e.no && U(e.no) !== U(d.no); d.fixG = e.g && d.g && U(e.g) !== d.g; });
-  const anyFix = L.some(d => d.fixNo || d.fixG), anyIrn = L.some(d => d.e && !d.e.cnl);
+    d.fixNo = e.no && U(e.no) !== U(d.no); d.fixG = e.g && d.g && U(e.g) !== d.g;
+    // v174: matched = live IRN, same GSTIN, same taxable value and tax (±₹1) — the portal already has it from the e-invoice
+    d.match = !e.cnl && !d.fixG && Math.abs((+e.tx || 0) - d.tx) <= 1 && (e.tax == null || Math.abs((+e.tax || 0) - d.tax) <= 1); });
+  const anyFix = L.some(d => d.fixNo || d.fixG), anyIrn = L.some(d => d.e && !d.e.cnl), nMatch = L.filter(d => d.match).length, nIrnDiff = L.filter(d => d.e && !d.e.cnl && !d.match).length;
   const SEC = [['b2b', '4A / 6B / 6C — B2B, SEZ, deemed exports'], ['b2cl', '5 — B2C (large)'], ['exp', '6A — Exports'], ['b2cs', '7 — B2C (others)'], ['cdnr', '9B — Credit / debit notes (registered)'], ['cdnur', '9B — Credit / debit notes (unregistered)'], ['nil', '8 — Nil / exempt / non-GST'], ['at', '11 — Advances (11A / 11B)'], ['amend', '9A / 10 / 11 — Amendments'], ['hsn', '12 — HSN summary'], ['doc_issue', '13 — Documents issued']];
-  const st = { sec: new Set(SEC.map(x => x[0])), useE: anyFix, skipIrn: false, excl: new Set(), q: '', tb: '' };
-  const build = () => {
-    const keep = r => { const k = (r.src === 'b2cs' ? 'T' : (r.ty || 'Invoice')[0]) + '|' + U(r.no), d = docs.get(k); if (!d) return true; if (st.excl.has(k)) return false; if (st.skipIrn && d.e && !d.e.cnl) return false; return true; };
+  const st = { sec: new Set(SEC.map(x => x[0])), useE: anyFix, skipIrn: nMatch > 0, excl: new Set(), q: '', tb: '' };
+  const skipD = d => st.skipIrn && d.match;
+  // v174: matched e-invoices are left out of the invoice tables only — HSN (12) and documents issued (13) still cover every document, as the portal does not fill those from e-invoices
+  const build = () => { const R = build1(true); if (!st.skipIrn || !nMatch) return R;
+    const F = build1(false); ['hsn', 'doc_issue'].forEach(k => { if (F.json[k]) R.json[k] = F.json[k]; else delete R.json[k]; });
+    R.errors = [...new Set([...R.errors, ...F.errors.filter(x => /^HSN/.test(x))])]; return R; };
+  const build1 = skip => {
+    const keep = r => { const k = (r.src === 'b2cs' ? 'T' : (r.ty || 'Invoice')[0]) + '|' + U(r.no), d = docs.get(k); if (!d) return true; if (st.excl.has(k)) return false; if (skip && skipD(d)) return false; return true; };
     const sales = (D.sales || []).filter(r => !Object.keys(r).length || keep(r)).map(r => { if (!st.useE || !Object.keys(r).length) return r; const d = docs.get((r.ty || 'Invoice')[0] + '|' + U(r.no)); if (!d || !d.e) return r;
       const o = { ...r }; if (d.fixNo) o.no = d.e.no; if (d.fixG) o.gstin = d.e.g; return o; });
     const F = (D.b2cs || []).filter(r => String(r.tx ?? '').trim() !== ''), FN = G1.b2csRows(F, own), b2cs = F.filter((r, j) => !st.excl.has('T|' + U(FN[j].no)));
@@ -12348,14 +12355,14 @@ function g1JsonDialog(D, c, period, einv) {
       <div><b class="small">Tables in the file</b><div data-jsec class="small" style="margin-top:4px"></div></div>
       <div><b class="small">Options</b>
         ${anyFix ? `<label class="check small" style="display:flex;margin-top:4px"><input type="checkbox" data-jopt="useE" ${st.useE ? 'checked' : ''}> Use the <b>&nbsp;number and GSTIN as on the e-invoice&nbsp;</b> (${L.filter(d => d.fixNo).length} numbers, ${L.filter(d => d.fixG).length} GSTINs differ)</label>` : ''}
-        ${anyIrn ? `<label class="check small" style="display:flex;margin-top:4px"><input type="checkbox" data-jopt="skipIrn"> Leave out documents that have an IRN (${L.filter(d => d.e && !d.e.cnl).length}) — the portal already fills them from the e-invoices</label>` : '<p class="muted small">No e-invoice list for this month — read it in E-invoice vs sales to use the e-invoice options.</p>'}
+        ${anyIrn ? `<label class="check small" style="display:flex;margin-top:4px"><input type="checkbox" data-jopt="skipIrn" ${st.skipIrn ? 'checked' : ''} ${nMatch ? '' : 'disabled'}> Leave out documents that match the e-invoice (${nMatch}) — the portal already fills them in B2B / CDNR from the IRN. HSN (12) and documents issued (13) still count all documents.</label>${nIrnDiff ? `<p class="small late" style="margin:2px 0 0 22px">${nIrnDiff} document(s) have an IRN but the amount or GSTIN differs — they stay in the file; check them (E-invoice vs sales).</p>` : ''}` : '<p class="muted small">No e-invoice list for this month — read it in E-invoice vs sales to use the e-invoice options.</p>'}
         <p class="muted small" data-jsum style="margin-top:6px"></p></div></div>
     <div class="toolbar" style="margin:10px 0 4px"><b class="small">Documents</b><input data-jq placeholder="Search no / customer / GSTIN" style="max-width:240px">
       <select data-jtb style="width:auto"><option value="">All tables</option>${TBL.map(t => `<option>${esc(t)}</option>`).join('')}</select>
       <button class="link small" data-jall>Tick all shown</button><button class="link small" data-jnone>Untick all shown</button><span class="spacer"></span><span class="small" data-jn></span></div>
     <div class="table-wrap" style="max-height:46vh"><table class="small"><thead><tr><th></th><th>Document</th><th>Date</th><th>Customer</th><th>GSTIN</th><th>Table</th><th class="num">Taxable</th><th>E-invoice</th></tr></thead><tbody data-jrows></tbody></table></div>
     <p class="note warn small" data-jerr hidden></p>
-    <p class="muted small">Unticked documents are not in the file (they stay in the workings). If the HSN summary is worked out from the rows, it follows the ticked documents; an HSN summary given separately (manual / e-invoice / Tally) is sent as it is. Upload: GST portal → Returns → GSTR-1 → <b>Prepare offline</b> → Upload.</p>`, {
+    <p class="muted small">Unticked documents are not in the file (they stay in the workings). If the HSN summary is worked out from the rows, it follows the ticked documents plus the matched e-invoices left out (so Table 12 and 13 cover the whole month); an HSN summary given separately (manual / e-invoice / Tally) is sent as it is. Upload: GST portal → Returns → GSTR-1 → <b>Prepare offline</b> → Upload.</p>`, {
     wide: true, saveText: 'Download JSON', onSave: () => {
       const R = build(); if (R.errors.length) { toast(`${R.errors.length} ticked row(s) have errors — fix them or untick those documents`, true); return false; }
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(R.json)], { type: 'application/json' })); a.download = `GSTR1_${c.gstin}_${R.json.fp}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -12363,12 +12370,12 @@ function g1JsonDialog(D, c, period, einv) {
   const el = m.el, $j = sel => el.querySelector(sel);
   const shown = () => L.filter(d => (!st.tb || d.tb === st.tb) && (!st.q || [d.no, d.nm, d.g, d.e && d.e.no].join(' ').toUpperCase().includes(st.q.toUpperCase())));
   const drawRows = () => { const S = shown();
-    $j('[data-jrows]').innerHTML = S.slice(0, 1500).map(d => { const on = !st.excl.has(d.k) && !(st.skipIrn && d.e && !d.e.cnl);
-      return `<tr class="${on ? '' : 'muted'}"><td><input type="checkbox" data-jd="${esc(d.k)}" ${on ? 'checked' : ''} ${st.skipIrn && d.e && !d.e.cnl ? 'disabled' : ''}></td>
+    $j('[data-jrows]').innerHTML = S.slice(0, 1500).map(d => { const on = !st.excl.has(d.k) && !skipD(d);
+      return `<tr class="${on ? '' : 'muted'}"><td><input type="checkbox" data-jd="${esc(d.k)}" ${on ? 'checked' : ''} ${skipD(d) ? 'disabled' : ''}></td>
         <td><b>${esc(st.useE && d.fixNo ? d.e.no : d.no)}</b>${st.useE && d.fixNo ? `<div class="muted tiny">books: ${esc(d.no)}</div>` : ''}${d.err ? `<div class="late tiny">${esc(d.err)}</div>` : ''}</td><td>${d.d ? esc(fmtDate(d.d)) : ''}</td><td class="wrap">${esc(d.nm || d.ty)}</td>
         <td class="tiny">${esc(st.useE && d.fixG ? d.e.g : d.g || '—')}${st.useE && d.fixG ? `<div class="muted">books: ${esc(d.g)}</div>` : ''}</td><td>${esc(d.tb || '')}</td><td class="num">${gst$(d.tx)}</td>
-        <td class="tiny">${d.b2cs ? '—' : d.e ? (d.e.cnl ? '<span class="late">IRN cancelled</span>' : 'IRN …' + esc(String(d.e.irn || '').slice(-6))) : (em ? '<span class="muted">none</span>' : '')}</td></tr>`; }).join('');
-    $j('[data-jn]').textContent = `${L.filter(d => !st.excl.has(d.k) && !(st.skipIrn && d.e && !d.e.cnl)).length} of ${L.length} documents ticked${S.length > 1500 ? ' · showing 1,500' : ''}`; };
+        <td class="tiny">${d.b2cs ? '—' : d.e ? (d.e.cnl ? '<span class="late">IRN cancelled</span>' : (d.match ? '<span class="ok">Matched</span> · ' : '<span class="late">IRN · differs</span> · ') + '…' + esc(String(d.e.irn || '').slice(-6))) : (em ? '<span class="muted">none</span>' : '')}</td></tr>`; }).join('');
+    $j('[data-jn]').textContent = `${L.filter(d => !st.excl.has(d.k) && !skipD(d)).length} of ${L.length} documents ticked${st.skipIrn && nMatch ? ` · ${nMatch} matched e-invoices left out` : ''}${S.length > 1500 ? ' · showing 1,500' : ''}`; };
   const drawTop = () => { const R = build(), k = cnt(R.json);
     $j('[data-jsec]').innerHTML = SEC.map(([key, l]) => `<label class="check" style="display:flex;gap:6px"><input type="checkbox" data-js="${key}" ${st.sec.has(key) ? 'checked' : ''}> ${esc(l)} <span class="muted">· ${k[key] || 0}</span></label>`).join('');
     const e = $j('[data-jerr]'); e.hidden = !R.errors.length; e.innerHTML = R.errors.length ? `<b>${R.errors.length} ticked row(s) have errors</b> — fix them in the grid or untick them:<br>${R.errors.slice(0, 12).map(esc).join('<br>')}` : '';
