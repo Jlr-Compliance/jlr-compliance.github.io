@@ -3384,7 +3384,8 @@ function editDue(d) {
 }
 
 /* ---------- CLIENTS (admin) ---------- */
-let clientQ = '', showInactive = false;
+let clientQ = '', showInactive = false, clientStf = '';
+const clientSel = new Set(); /* v178: ticked clients for bulk staff change */
 VIEWS.clients = async v => {
   await loadRefs();
   const obR = await safe(sb.from('onboarding').select('client_id,status,items').limit(5000));
@@ -3397,18 +3398,30 @@ VIEWS.clients = async v => {
     <div id="cMiss"></div>
     <div class="toolbar"><input type="search" id="cq" placeholder="Search code / name / GSTIN / PAN" value="${esc(clientQ)}">
       ${groupsOn && groups.length ? `<select id="cGrp"><option value="">All groups</option>${groups.map(g => `<option value="${g.id}" ${clientGrp === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}<option value="none" ${clientGrp === 'none' ? 'selected' : ''}>Not in a group</option></select>` : ''}
+      ${isManager() ? `<select id="cStf" aria-label="Default staff"><option value="">All staff</option><option value="none" ${clientStf === 'none' ? 'selected' : ''}>No default staff</option>${opts(profiles.filter(p => p.active || clients.some(c => c.default_staff === p.id)), clientStf, p => (p.full_name || p.email) + (p.active ? '' : ' (inactive)'), p => p.id)}</select>` : ''}
       <label class="check"><input type="checkbox" id="inact" ${showInactive ? 'checked' : ''}> Show inactive</label></div>
-    <div id="cList"></div>`;
+    <div id="cBulk"></div><div id="cList"></div>`;
   const render = () => {
     const s = clientQ.toLowerCase();
     const list = clients.filter(c => (showInactive || c.active) && (!s || [c.client_code, c.name, c.gstin, c.pan, c.tan, c.cin, groupName(c.group_id)].join(' ').toLowerCase().includes(s))
-      && (!clientGrp || (clientGrp === 'none' ? !c.group_id : c.group_id === clientGrp)))
+      && (!clientGrp || (clientGrp === 'none' ? !c.group_id : c.group_id === clientGrp))
+      && (!clientStf || (clientStf === 'none' ? !c.default_staff : c.default_staff === clientStf)))
       .sort((a, b) => (a.client_code ? 0 : 1) - (b.client_code ? 0 : 1) || String(a.client_code || a.name).localeCompare(String(b.client_code || b.name), 'en', { numeric: true }));
+    const PK = isManager();
+    [...clientSel].forEach(id => { if (!clientById(id)) clientSel.delete(id); });
+    const allOn = list.length && list.every(c => clientSel.has(c.id));
+    $('#cBulk').innerHTML = PK ? `<div class="bulk-bar${clientSel.size ? ' on' : ''}"><span><b>${clientSel.size}</b> ticked</span>${clientSel.size ? `<button class="link" id="cpNone">untick all</button>${list.some(c => !clientSel.has(c.id)) ? `<button class="link" id="cpShown">tick all ${list.length} shown</button>` : ''}` : '<span class="muted small">Filter by staff / search, then tick clients (or the box at the top) to change their default staff together</span>'}<span class="spacer"></span>
+      <button class="btn sm primary" id="cpStaff" ${clientSel.size ? '' : 'disabled'}>👥 Change default staff (${clientSel.size})</button></div>` : '';
+    if (PK) {
+      if ($('#cpNone')) $('#cpNone').onclick = () => { clientSel.clear(); render(); };
+      if ($('#cpShown')) $('#cpShown').onclick = () => { list.forEach(c => clientSel.add(c.id)); render(); };
+      $('#cpStaff').onclick = () => bulkStaff([...clientSel].map(clientById).filter(Boolean), () => { clientSel.clear(); render(); });
+    }
     const miss = clients.filter(c => c.active && clientProblems({ ...c, client_code: (c.client_code || '').toUpperCase() }, c.id).length);
     $('#cMiss').innerHTML = miss.length ? `<p class="note warn small">${miss.length} active client${miss.length > 1 ? 's are' : ' is'} missing required details (client code, PAN, GSTIN, phone or email): ${miss.slice(0, 8).map(c => `<button class="link" data-ed="${c.id}">${esc(c.name)}</button>`).join(', ')}${miss.length > 8 ? ' …' : ''}. Open each one and fill them in.</p>` : '';
     $('#cMiss').onclick = e => { if (e.target.dataset.ed) editClient(clientById(e.target.dataset.ed)); };
-    $('#cList').innerHTML = list.length ? `<div class="table-wrap"><table><thead><tr><th>Code</th><th>Client</th><th>GSTIN</th><th>PAN / TAN</th><th>GST scheme</th><th>Services</th><th>Default staff</th><th>Status link</th></tr></thead><tbody>
-      ${list.map(c => `<tr>
+    $('#cList').innerHTML = list.length ? `<div class="table-wrap"><table><thead><tr>${PK ? `<th class="pick"><input type="checkbox" data-cpickall aria-label="Tick all shown" ${allOn ? 'checked' : ''}></th>` : ''}<th>Code</th><th>Client</th><th>GSTIN</th><th>PAN / TAN</th><th>GST scheme</th><th>Services</th><th>Default staff</th><th>Status link</th></tr></thead><tbody>
+      ${list.map(c => `<tr${PK && clientSel.has(c.id) ? ' class="picked"' : ''}>${PK ? `<td class="pick"><input type="checkbox" data-cpick="${c.id}" ${clientSel.has(c.id) ? 'checked' : ''} aria-label="Tick ${esc(c.name)}"></td>` : ''}
         <td>${c.client_code ? `<span class="ccode">${esc(c.client_code)}</span>` : '<span class="late small">—</span>'}</td>
         <td class="wrap"><button class="link c-name" data-ed="${c.id}" title="Edit client"><b>${esc(c.name)}</b></button>${c.active ? '' : ' <span class="badge">inactive</span>'}${c.group_id && groupName(c.group_id) ? ` <span class="pill b small" title="Group">${esc(groupName(c.group_id))}</span>` : ''}<div class="muted small">${esc([c.contact_person, c.phone].filter(Boolean).join(' · '))}</div><div class="c-acts"><button class="btn sm" data-ed="${c.id}">✏️ Edit</button><button class="btn sm" data-lgc="${c.id}" title="GST / TDS / MCA portal logins">🔑 Logins</button><button class="btn sm" data-obc="${c.id}" title="KYC, engagement letter, fees, recurring work">${obMap[c.id] ? (obMap[c.id].status === 'Completed' ? '✓ Onboarded' : `Onboarding ${obProgress(obMap[c.id]).done}/${obProgress(obMap[c.id]).total}`) : 'Onboard'}</button></div></td>
         <td class="small">${esc(c.gstin || '—')}${c.gstin ? gstinCheckBadge(gcMap[c.gstin], c.gstin) : ''}</td><td class="small">${esc(c.pan || '—')}<div class="muted">${esc(c.tan || '')}</div></td>
@@ -3422,6 +3435,12 @@ VIEWS.clients = async v => {
   $('#cq').oninput = e => { clientQ = e.target.value; render(); };
   $('#inact').onchange = e => { showInactive = e.target.checked; render(); };
   if ($('#cGrp')) $('#cGrp').onchange = e => { clientGrp = e.target.value; render(); };
+  if ($('#cStf')) $('#cStf').onchange = e => { clientStf = e.target.value; render(); };
+  $('#cList').addEventListener('change', e => {
+    const t = e.target;
+    if (t.dataset.cpick) { t.checked ? clientSel.add(t.dataset.cpick) : clientSel.delete(t.dataset.cpick); render(); }
+    else if (t.matches('[data-cpickall]')) { $$('[data-cpick]', $('#cList')).forEach(b => t.checked ? clientSel.add(b.dataset.cpick) : clientSel.delete(b.dataset.cpick)); render(); }
+  });
   if ($('#grpBtn')) $('#grpBtn').onclick = () => manageGroups();
   if ($('#addC')) $('#addC').onclick = () => editClient(null);
   $('#cList').onclick = e => {
@@ -3475,6 +3494,44 @@ VIEWS.clients = async v => {
     } catch (err) { toast(friendly(err), true); }
   };
 };
+
+/* v178: change the default staff of many clients at once (Clients → tick → Change default staff) */
+async function bulkStaff(sel, done) {
+  if (!sel.length) return;
+  const byOld = {}; sel.forEach(c => { const k = c.default_staff || ''; byOld[k] = (byOld[k] || 0) + 1; });
+  const ids = sel.map(c => c.id);
+  let open = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const r = await safe(sb.from('tasks').select('id,client_id,assigned_to,status').in('client_id', ids.slice(i, i + 200)).not('status', 'in', '("Filed","Not applicable")').limit(5000));
+    if (!r.error) open = open.concat(r.data || []);
+  }
+  const oldOf = id => (clientById(id) || {}).default_staff || null;
+  const m = modal(`Change default staff — ${sel.length} client${sel.length > 1 ? 's' : ''}`, `
+    <p class="small" style="margin-top:0">Now: ${Object.entries(byOld).map(([k, n]) => `<b>${esc(profName(k) || (k ? 'someone' : 'nobody'))}</b> ${n}`).join(' · ')}</p>
+    <div class="form-grid"><label>New default staff<select name="to">${staffOpts('', { blank: 'None (no default staff)' })}</select></label></div>
+    <p class="small" style="margin:12px 0 4px"><b>Open work</b> of these clients (not Filed / Not applicable): ${open.length} item${open.length === 1 ? '' : 's'}</p>
+    <label class="check small"><input type="radio" name="mv" value="old" checked> Move open work that is with the old default staff, or unassigned (<span id="bsOld">${open.filter(t => !t.assigned_to || t.assigned_to === oldOf(t.client_id)).length}</span>)</label><br>
+    <label class="check small"><input type="radio" name="mv" value="all"> Move all open work of these clients (${open.length})</label><br>
+    <label class="check small"><input type="radio" name="mv" value="none"> Don't change any work — only future work goes to the new person</label>
+    <details class="small" style="margin-top:10px"><summary>Clients ticked</summary><div class="muted">${sel.map(c => esc(cLabel(c)) + ' — ' + esc(profName(c.default_staff) || '—')).join('<br>')}</div></details>`,
+  { saveText: 'Change staff', onSave: async el => {
+    const to = fv(el, 'to') || null, mv = (el.querySelector('[name=mv]:checked') || {}).value || 'none';
+    const move = mv === 'none' ? [] : open.filter(t => t.assigned_to !== to && (mv === 'all' || !t.assigned_to || t.assigned_to === oldOf(t.client_id)));
+    const chg = sel.filter(c => (c.default_staff || null) !== to);
+    if (!chg.length && !move.length) { toast('Nothing to change — they already have that staff'); return; }
+    if (!confirm(`Set default staff to ${profName(to) || 'None'} for ${chg.length} client(s)` + (move.length ? ` and move ${move.length} open work item(s)` : '') + '?')) return false;
+    let nc = 0, nt = 0;
+    try {
+      for (let i = 0; i < chg.length; i += 200) { const part = chg.slice(i, i + 200).map(c => c.id); await must(sb.from('clients').update({ default_staff: to }).in('id', part)); nc += part.length; }
+      for (let i = 0; i < move.length; i += 200) { const part = move.slice(i, i + 200).map(t => t.id); await must(sb.from('tasks').update({ assigned_to: to, updated_by: me.id }).in('id', part)); nt += part.length; }
+    } catch (e) { toast(`Stopped after ${nc} client(s) and ${nt} work item(s): ${friendly(e)}`, true); }
+    chg.slice(0, nc).forEach(c => { c.default_staff = to; });
+    try { AUDIT.event('clients_bulk_staff', `${nc} clients → ${profName(to) || 'None'}${nt ? `; ${nt} open work moved` : ''}`); } catch (_) {}
+    if (nc === chg.length && nt === move.length) toast(`${nc} client(s) now with ${profName(to) || 'nobody'}${nt ? ` · ${nt} work item(s) moved` : ''}`);
+    done && done();
+  } });
+  return m;
+}
 
 /* v25: client details check — code, name, PAN, GSTIN, phone and email are required */
 const REQ = '<b class="req" title="Required">*</b>';
@@ -10748,7 +10805,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v177';
+const APP_VER = 'jlr-shell-v178';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
