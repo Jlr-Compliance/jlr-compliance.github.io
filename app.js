@@ -8162,6 +8162,7 @@ VIEWS.gst = async v => {
       res.skipped.void && res.skipped.void.n ? `${res.skipped.void.n} void line(s)` : '',
       res.skipped.month && res.skipped.month.n ? `${res.skipped.month.n} line(s) of other months — ${gst$(res.skipped.month.amt)}` : '',
       ...((res.skipped.other || []).map(x => 'Sheet ' + x)),   // v166
+      ...(res.warn && !res.warnShown ? ['⚠ ' + res.warn] : []),   // v179
       ...RS.hits.map(h => `${h.n} line(s) by client rule: ${RULES.describe(h.r)} — ${gst$(h.amt)}`)].filter(Boolean);
     const diff = Math.abs(tax - res.fileTax);
     if (!confirm(`${f.name} — ${res.source}\n\n${C.length} lines: ${Object.entries(tab).map(([k, v]) => `${k} ${v}`).join(' · ')}\nTaxable value: ${gst$(taxable)}${nilAmt ? `\nNil / exempt / non-GST: ${gst$(nilAmt)}` : ''}\nGST worked out: ${gst$(tax)} · GST in file: ${gst$(res.fileTax)}${diff > 1 ? '  ⚠ check' : '  ✓'}`
@@ -9089,6 +9090,17 @@ const SALESIN = (() => {
     TUBE: 'TUB', TUBES: 'TUB', TUB: 'TUB', TAB: 'TBS', TABS: 'TBS', TABLET: 'TBS', TABLETS: 'TBS', BOTTLE: 'BTL', BOTTLES: 'BTL', BTL: 'BTL', BTLS: 'BTL', BAG: 'BAG', BAGS: 'BAG', CARTON: 'CTN', CARTONS: 'CTN', CTN: 'CTN', PACK: 'PAC', PACKS: 'PAC', PKT: 'PAC', PACKET: 'PAC', ROLL: 'ROL', ROLLS: 'ROL', VIAL: 'NOS', VIALS: 'NOS', CAN: 'CAN', CANS: 'CAN', JAR: 'NOS', BOXES: 'BOX', SETS: 'SET', MTRS: 'MTR', LTRS: 'LTR', KILO: 'KGS', TON: 'TON', TONNE: 'TON', MT: 'MTS', QTL: 'QTL', QUINTAL: 'QTL', SQFT: 'SQF', SQM: 'SQM' };
   const uqcOf = u => { const k = String(u || '').trim().toUpperCase().replace(/\.$/, ''); const c = UQC_ALIAS[k] || k; return G1L.uqc.includes(c) && c !== 'OTH' ? c : ''; };
   const stateOf = code => (G1L.states.find(s => s[0] === String(code).padStart(2, '0')) || [])[1] || '';
+  // v179: place of supply written as a code ("27", "27-Maharashtra") or as a name ("Maharashtra", "Tamilnadu", "Orissa")
+  const POS_ALIAS = { orissa: '21', pondicherry: '34', pondy: '34', newdelhi: '07', nctofdelhi: '07', uttaranchal: '05', jk: '01', jandk: '01', tn: '33', ka: '29', mh: '27', ap: '37', ts: '36', up: '09', mp: '23', wb: '19',
+    andaman: '35', andamannicobar: '35', dadranagarhaveli: '26', dadraandnagarhavelianddamananddiu: '26', dnhdd: '26', damandiu: '26', foreign: '99', outsideindia: '99' };
+  const posState = v => {
+    const t = String(v ?? '').trim(); if (!t) return '';
+    const m = t.match(/^\s*(\d{1,2})\b/); if (m && stateOf(m[1])) return stateOf(m[1]).trim();
+    const k = t.toLowerCase().replace(/^\d+\s*[-–.:]?\s*/, '').replace(/&/g, 'and').replace(/[^a-z]/g, '');
+    if (!k) return '';
+    const hit = G1L.states.find(s => s[1].toLowerCase().replace(/[^a-z]/g, '') === k) || (POS_ALIAS[k] && G1L.states.find(s => s[0] === POS_ALIAS[k]));
+    return hit ? hit[1].trim() : '';
+  };
   const RATES = [0, 0.25, 3, 5, 12, 18, 28, 40];
   const nearRate = p => RATES.reduce((b, r) => Math.abs(r - p) < Math.abs(b - p) ? r : b, RATES[0]);
 
@@ -9212,6 +9224,7 @@ const SALESIN = (() => {
       out: ix('outward supplies'), doc: ix('type of the document', 'document type'), sup: ix('supply type') };
     const get = (row, k) => C[k] >= 0 ? row[C[k]] : '';
     const skipped = { month: { n: 0, amt: 0 } }; let fileTax = 0; const lines = [];
+    const own = String(opts.gstin || '').toUpperCase().slice(0, 2), noPos = [], posMis = [];
     for (let r = H0.r + 1; r < rows.length; r++) {
       const row = rows[r] || [], no = String(get(row, 'no') ?? '').trim(), tx = n(get(row, 'tx'));
       if (!no || /^total/i.test(no)) continue;
@@ -9221,7 +9234,12 @@ const SALESIN = (() => {
       const doc = W(get(row, 'doc')), out = W(get(row, 'out')), sup = W(get(row, 'sup')), te = W(get(row, 'te'));
       const o = { d: d || '', no, ty: /debit/.test(doc) ? 'Debit Note' : /credit/.test(doc) || /return/.test(out) ? 'Credit Note' : 'Invoice', name: String(get(row, 'name') ?? '').trim(), tx: r2(Math.abs(tx)) };
       const g = String(get(row, 'g') ?? '').trim().toUpperCase(); if (/^\d{2}[A-Z0-9]{13}$/.test(g)) o.gstin = g;
-      const pos = String(get(row, 'pos') ?? '').match(/^\s*(\d{1,2})/); if (!o.gstin && pos && stateOf(pos[1])) o.state = stateOf(pos[1]).trim();
+      const ps = posState(get(row, 'pos'));
+      if (!o.gstin) {
+        if (ps) o.state = ps;
+        else if (ig && !cg && !sg && !/exp|sez/.test(sup)) { o.state = 'SELECT STATE (IGST)'; noPos.push(no); }   // v179: IGST charged but place of supply blank / not understood
+      }
+      if (!o.gstin && ps && own) { const pc = (G1L.states.find(s => s[1].trim() === ps) || [])[0]; if (pc && ((pc === own && ig && !cg) || (pc !== own && (cg || sg) && !ig))) posMis.push(no); }
       if (has(get(row, 'hsn'))) o.hsn = String(get(row, 'hsn')).trim();
       if (n(get(row, 'qty'))) o.qty = n(get(row, 'qty')); const u = uqcOf(get(row, 'uqc')); if (u) o.uqc = u;
       let rate = n(get(row, 'rate')); if (rate > 0 && rate < 1) rate *= 100; if (!rate && tx && tax) rate = Math.abs(tax / tx * 100);
@@ -9232,7 +9250,12 @@ const SALESIN = (() => {
       lines.push(o);
     }
     skipped.month.amt = r2(skipped.month.amt);
-    return { lines, skipped, fileTax: r2(fileTax), source: 'GST workings (GSTR-1 sheet)' };
+    const res = { lines, skipped, fileTax: r2(fileTax), source: 'GST workings (GSTR-1 sheet)' };
+    const ls = a => a.slice(0, 6).join(', ') + (a.length > 6 ? '…' : '');
+    const wl = [noPos.length ? `${noPos.length} invoice(s) with IGST but no place of supply the app understands (${ls(noPos)}) — choose the State in GSTR-1 entry (shown in red)` : '',
+      posMis.length ? `${posMis.length} invoice(s) where the IGST / CGST+SGST in the sheet doesn't match the place of supply (${ls(posMis)}) — the app follows the place of supply; check them` : ''].filter(Boolean);
+    if (wl.length) res.warn = wl.join(' · ');
+    return res;
   }
   // ---- v81: GST portal / e-invoice GSTR-1 format sheets (b2b, sez, de · cdnr · cdnur · exp · b2cl · b2cs) ----
   const P = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim();
@@ -9272,7 +9295,7 @@ const SALESIN = (() => {
         const o = { src: 'portal', d: d || '', no: K.k === 'b2cs' ? `B2CS-${String(get(row, 'pos') || '').slice(0, 2)}-${n(get(row, 'rate'))}` : String(get(row, 'no')).trim(),
           ty: isNote ? (nt === 'D' ? 'Debit Note' : 'Credit Note') : 'Invoice', name: String(get(row, 'n') ?? '').trim() || (K.k === 'b2cs' ? 'B2C (others) — summary' : K.k === 'b2cl' ? 'B2C (large)' : K.k === 'exp' ? 'Export' : ''), tx: r2(Math.abs(tx)) };
         const g = String(get(row, 'g') ?? '').trim().toUpperCase(); if (/^\d{2}[A-Z0-9]{13}$/.test(g)) o.gstin = g;
-        const pos = String(get(row, 'pos') ?? '').match(/^\s*(\d{1,2})/); if (!o.gstin && pos && stateOf(pos[1])) o.state = stateOf(pos[1]).trim();
+        if (!o.gstin && posState(get(row, 'pos'))) o.state = posState(get(row, 'pos'));   // v179: code or name
         o.rate = nearRate(n(get(row, 'rate')) || (tx ? Math.abs(tax / tx * 100) : 0));
         if (K.k === 'exp') o.exp = /wopay|without/.test(ety) || !ig ? 'Export - Without GST' : 'Export - With GST';
         else if (/sez/.test(ity)) o.exp = /without/.test(ity) || !tax ? 'SEZ - Without GST' : 'SEZ - With GST';
@@ -10041,7 +10064,7 @@ function renderG1(o, { client: c, getRow, save, filed = null, mode = 'work' }) {
       try {
         const shs = await readSheets(f), wk = shs.find(SALESIN.isWorkings) || SALESIN.erpSheet(shs) || SALESIN.zbSheet(shs) || (SALESIN.isPortal(shs) ? {} : null);
         if (wk) {   // v72: the firm's GST workings — its GSTR-1 sheet, else (v82) the ERP Sales sheet, else (v81) the portal-format sheets
-          const res = SALESIN.fromWorkbook(shs, { month: row.period.slice(0, 7) }) || { lines: [], skipped: { month: { n: 0 } }, error: 'No invoices found in this workings file' };
+          const res = SALESIN.fromWorkbook(shs, { month: row.period.slice(0, 7), gstin: c.gstin }) || { lines: [], skipped: { month: { n: 0 } }, error: 'No invoices found in this workings file' };
           if (!res.lines.length) return toast(res.skipped.month && res.skipped.month.n ? `No invoices dated in this month (${res.skipped.month.n} other-month rows in the file)` : res.error || 'No invoices found in the GSTR-1 sheet', true);
           if (D.sales.some(r => Object.keys(r).length) && !confirm('Replace the sales rows already entered here with the rows from this workings file?')) return;
           D.sales = res.lines; dirty(); draw();
@@ -10805,7 +10828,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v178';
+const APP_VER = 'jlr-shell-v179';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
