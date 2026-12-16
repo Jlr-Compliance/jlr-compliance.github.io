@@ -6189,10 +6189,18 @@ function draft3b(m, sm, client, claim = null) {
   // RCM liability must be paid in cash; RCM ITC is already in 4(A)(3)
   const cashNeed = {}, cashLedger = g('cash_open'), cashUsed = {}, deposit = {};
   const int51 = g('int'), late51 = g('late');                         // v80: 5.1 interest and late fee — always paid in cash
-  H.forEach(k => { cashNeed[k] = r2(so.cash[k] + (RC[k] || 0) + int51[k] + late51[k]); cashUsed[k] = r2(Math.min(cashNeed[k], Math.max(0, cashLedger[k]))); deposit[k] = r2(cashNeed[k] - cashUsed[k]); });
+  // v182: the cash ledger is kept per minor head like the portal — Tax pays only tax, Interest only interest, Fee only late fee.
+  // Penalty / Others can't be used in GSTR-3B (move them with PMT-09 first). cash_open = the Tax minor head (older months: the whole balance).
+  const cI = g('cash_int'), cF = g('cash_fee'), cP = g('cash_pen'), cO = g('cash_oth'), cashBy = {}, cashIdle = {};
+  H.forEach(k => {
+    const taxNeed = r2(so.cash[k] + (RC[k] || 0)), uT = Math.min(taxNeed, Math.max(0, cashLedger[k])), uI = Math.min(int51[k], Math.max(0, cI[k])), uF = Math.min(late51[k], Math.max(0, cF[k]));
+    cashNeed[k] = r2(taxNeed + int51[k] + late51[k]); cashUsed[k] = r2(uT + uI + uF); deposit[k] = r2(cashNeed[k] - cashUsed[k]);
+    cashBy[k] = { tax: r2(uT), int: r2(uI), fee: r2(uF) };
+    cashIdle[k] = { tax: r2(Math.max(0, cashLedger[k]) - uT), int: r2(Math.max(0, cI[k]) - uI), fee: r2(Math.max(0, cF[k]) - uF), pen: r2(Math.max(0, cP[k])), oth: r2(Math.max(0, cO[k])) };
+  });
   const sum = o => r2(H.reduce((s, k) => s + (+o[k] || 0), 0));
   return { from, itcSrc, a, b, c: sm.nilOut, d: RC, e: sm.nonGst, imp, isd, a5, A, B1, B2: B2r, C, D1: g('reclaim'), D2: sm.blocked, L, credit, so, cashNeed, cashUsed, deposit,
-    depositTotal: sum(deposit), cashTotal: sum(cashNeed), w, H, held2b, blk175, notOurs, int51, late51, r42 };
+    depositTotal: sum(deposit), cashTotal: sum(cashNeed), w, H, held2b, blk175, notOurs, int51, late51, r42, cashBy, cashIdle };
 }
 
 /* =====================================================================
@@ -7450,7 +7458,7 @@ VIEWS.gst = async v => {
     const D = draft3b(row, sm, c, st.ready ? st.cl.claim : null), G3 = row.gstr3b, h4 = ['ig', 'cg', 'sg', 'cs'];
     const tr = (l, x, cls = '', keys = H5) => `<tr class="${cls}"><td>${l}</td>${cells(x, keys)}</tr>`;
     const FROM = { gstr1: 'as per GSTR-1 filed', gstr1w: 'as per GSTR-1 (copied from our working)', sales: 'as per sales register — GSTR-1 filed not added' }[D.from];
-    const anyW = ['rcm_add', 'rcm_unreg', 'int', 'late', 'rev_perm', 'rev_temp', 'reclaim', 'cl_open', 'cash_open'].some(k => D.w[k] && h4.some(h => +D.w[k][h]));
+    const anyW = ['rcm_add', 'rcm_unreg', 'int', 'late', 'rev_perm', 'rev_temp', 'reclaim', 'cl_open', 'cash_open', 'cash_int', 'cash_pen', 'cash_fee', 'cash_oth'].some(k => D.w[k] && h4.some(h => +D.w[k][h]));
     o.innerHTML = `<div class="rc-head"><div><h3 style="margin:0">Draft GSTR-3B — ${RECO.monthName(period)}</h3><p class="muted small" style="margin:2px 0 0">Laid out like the GSTR-3B form — click a heading to open it.</p></div><span class="spacer"></span>
         <button class="btn sm primary" data-w3b>RCM, reversal &amp; ledger balances${anyW ? ' ✓' : ''}</button><a class="btn sm" href="#/taxpay" data-tpfrom>Payment intimation →</a></div>
       ${D.from === 'sales' ? '<p class="note warn small">3.1 is from the sales register because the filed GSTR-1 is not added. Add it in the GSTR-1 filed tab.</p>' : ''}
@@ -7497,6 +7505,18 @@ VIEWS.gst = async v => {
       <div class="table-wrap" style="margin-top:10px"><table class="gr-t"><thead><tr><th>Electronic credit ledger</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
         ${tr('Opening balance (entered)', (D.w.cl_open || {}), '', h4)}${tr('+ Net ITC this month (4C)', D.C, '', h4)}${tr('= Available for set-off', D.credit, 'sub', h4)}${tr('Balance carried forward', D.so.balance, 'tot', h4)}
         ${G3 && G3.cash ? tr('Cash paid in filed GSTR-3B', G3.cash, Math.abs(gTax(G3.cash) - D.cashTotal) > 1 ? 'warn-row' : '', h4) : ''}</tbody></table></div>
+      ${(() => {   // v182: cash ledger by minor head — what is used, what stays idle
+        const W = D.w, keys = ['cash_open', 'cash_int', 'cash_pen', 'cash_fee', 'cash_oth'];
+        if (!keys.some(k => W[k] && h4.some(h => +W[k][h]))) return '';
+        const pick = f => Object.fromEntries(h4.map(h => [h, f(h)])), idleT = h4.reduce((s, h) => s + D.cashIdle[h].pen + D.cashIdle[h].oth + D.cashIdle[h].fee + D.cashIdle[h].int, 0);
+        return `<div class="table-wrap" style="margin-top:10px"><table class="gr-t"><thead><tr><th>Electronic cash ledger</th><th class="r">IGST</th><th class="r">CGST</th><th class="r">SGST</th><th class="r">Cess</th></tr></thead><tbody>
+          ${tr('Tax — balance', W.cash_open || {}, '', h4)}${tr('&nbsp;&nbsp;used for tax', pick(h => D.cashBy[h].tax), 'muted', h4)}
+          ${tr('Interest — balance', W.cash_int || {}, '', h4)}${tr('&nbsp;&nbsp;used for 5.1 interest', pick(h => D.cashBy[h].int), 'muted', h4)}
+          ${tr('Fee — balance', W.cash_fee || {}, '', h4)}${tr('&nbsp;&nbsp;used for 5.1 late fee', pick(h => D.cashBy[h].fee), 'muted', h4)}
+          ${tr('Penalty — balance (not usable)', W.cash_pen || {}, '', h4)}${tr('Others — balance (not usable)', W.cash_oth || {}, '', h4)}
+          ${tr('Left in the ledger after this return', pick(h => GR.r2(D.cashIdle[h].tax + D.cashIdle[h].int + D.cashIdle[h].fee + D.cashIdle[h].pen + D.cashIdle[h].oth)), 'tot', h4)}</tbody></table></div>
+          ${idleT > 0 && D.depositTotal > 0 ? `<p class="note warn small">${gst$(idleT)} is lying under Interest / Fee / Penalty / Others and can't pay the tax. Move it to <b>Tax</b> with <b>PMT-09</b> on the portal (Services → Payments → File GST PMT-09) before paying, then enter the new balance here — the cash to deposit will come down.</p>` : ''}`;
+      })()}
       </details>
       <p class="muted small">Set-off follows Sec 49/49A and Rule 88A: IGST credit first (IGST, then CGST/SGST), then CGST and SGST credit. Reverse charge tax is paid only in cash. Use “Reversal &amp; ledger balances” for 4(B) reversals, 4(D)(1) reclaim and the balances already in the credit and cash ledgers.</p>`;
     $('[data-w3b]', o).onclick = () => w3bDialog();
@@ -7666,6 +7686,12 @@ VIEWS.gst = async v => {
   }
   function w3bDialog() {
     const w = ((row.reco || {}).w3b) || {}, h4 = ['ig', 'cg', 'sg', 'cs'], L = { ig: 'IGST', cg: 'CGST', sg: 'SGST', cs: 'Cess' };
+    // v182: electronic cash ledger as on the portal — one row per minor head
+    const CASHK = [['cash_open', 'Tax', 'pays tax (incl. reverse charge)'], ['cash_int', 'Interest', 'pays 5.1 interest'], ['cash_pen', 'Penalty', 'not used in GSTR-3B'], ['cash_fee', 'Fee', 'pays 5.1 late fee'], ['cash_oth', 'Others', 'not used in GSTR-3B']];
+    const cashGrid = () => `<h4 style="margin:14px 0 4px">Electronic cash ledger — balance</h4><p class="muted small" style="margin:0 0 6px">Copy the portal's <b>Cash balance</b> (Services → Ledgers → Electronic cash ledger). A balance can only pay its own kind: <b>Tax</b> pays tax, <b>Interest</b> pays interest, <b>Fee</b> pays late fee. Penalty / Others (or a balance under the wrong head) must first be moved with <b>PMT-09</b>.</p>
+      <div class="table-wrap"><table class="gr-t"><thead><tr><th>Minor head</th>${h4.map(h => `<th class="r">${L[h]}</th>`).join('')}</tr></thead><tbody>
+      ${CASHK.map(([k, lab, use]) => `<tr><td><b>${lab}</b><div class="muted small">${use}</div></td>${h4.map(h => `<td><input type="number" step="0.01" min="0" name="${k}_${h}" aria-label="${lab} ${L[h]}" value="${esc((w[k] || {})[h] ?? '')}" style="width:100%"></td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>`;
     const blk = (k, title, help) => `<h4 style="margin:14px 0 4px">${title}</h4><p class="muted small" style="margin:0 0 6px">${help}</p><div class="form-grid g4">${h4.map(h => `<label>${L[h]}<input type="number" step="0.01" min="0" name="${k}_${h}" value="${esc((w[k] || {})[h] ?? '')}"></label>`).join('')}</div>`;
     const blkT = (k, title, help) => `<h4 style="margin:14px 0 4px">${title}</h4><p class="muted small" style="margin:0 0 6px">${help}</p><div class="form-grid g5"><label>Taxable value<input type="number" step="0.01" min="0" name="${k}_t" value="${esc((w[k] || {}).t ?? '')}"></label>${h4.map(h => `<label>${L[h]}<input type="number" step="0.01" min="0" name="${k}_${h}" value="${esc((w[k] || {})[h] ?? '')}"></label>`).join('')}</div>`;
     modal(`RCM, reversal & ledger balances — ${c.name} · ${RECO.monthName(period)}`,
@@ -7677,10 +7703,10 @@ VIEWS.gst = async v => {
       + blk('int', 'Interest (Sec 50, 18% a year)', 'On tax paid in cash after the due date.')
       + blk('late', 'Late fee (Sec 47)', 'CGST and SGST only — ₹25 + ₹25 a day (₹10 + ₹10 for a nil return), capped.')
       + blk('cl_open', 'Electronic credit ledger — opening balance', 'Balance already on the portal before this return; used in set-off.')
-      + blk('cash_open', 'Electronic cash ledger — balance', 'Cash already deposited (challans) and not used; reduces the cash to deposit.'),
+      + cashGrid(),
       { wide: true, saveText: 'Save', onSave: async el => {
         const out = {}; const nt = (el.querySelector('[data-int51m]') || {}).dataset; if (nt && nt.note) out.int_note = nt.note;
-        ['rcm_add', 'rev_temp', 'rev_perm', 'reclaim', 'int', 'late', 'cl_open', 'cash_open'].forEach(k => { const v = {}; [...(k === 'rcm_add' ? ['t'] : []), ...h4].forEach(h => { const x = num(fv(el, `${k}_${h}`)); if (x) v[h] = x; }); if (Object.keys(v).length) out[k] = v; });
+        ['rcm_add', 'rev_temp', 'rev_perm', 'reclaim', 'int', 'late', 'cl_open', 'cash_open', 'cash_int', 'cash_pen', 'cash_fee', 'cash_oth'].forEach(k => { const v = {}; [...(k === 'rcm_add' ? ['t'] : []), ...h4].forEach(h => { const x = num(fv(el, `${k}_${h}`)); if (x) v[h] = x; }); if (Object.keys(v).length) out[k] = v; });
         if (!out.int_note && w.int_note && (out.int || out.late)) out.int_note = w.int_note;
         if (w.rcm_unreg) out.rcm_unreg = w.rcm_unreg;   // v89: typed in the 3.1 table, not in this window
         const reco = JSON.parse(JSON.stringify(row.reco || {})); reco.w3b = { ...out, by: me.id, at: new Date().toISOString() };
@@ -10838,7 +10864,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v181';
+const APP_VER = 'jlr-shell-v182';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
