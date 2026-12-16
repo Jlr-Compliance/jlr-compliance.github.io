@@ -6179,10 +6179,11 @@ function draft3b(m, sm, client, claim = null) {
   const held2b = claim && claim.held2b ? add(Z(), claim.held2b) : Z();           // v75: 2B ITC not taken now — shown in 4(A)(5) and reversed in 4(B)(2), like the portal
   add(a5, held2b);
   const blk175 = claim && claim.blocked175 ? add(Z(), claim.blocked175) : Z(); add(a5, blk175);   // v100: blocked 17(5) — in 4(A)(5), reversed in 4(B)(1)
+  const notOurs = claim && claim.notOurs ? add(Z(), claim.notOurs) : Z(); add(a5, notOurs);       // v180: not our purchase but in 2B — in 4(A)(5), reversed in 4(B)(1)
   const A = add(add(add(add(Z(), imp), sm.rcm), isd), a5);
   // v104: common credit (Rule 42 inputs / services, Rule 43 capital goods) — reversal goes to 4(B)(1)
   const r42 = R42.on(client) ? R42.calc({ m, claim, client, sm, a, b, c: sm.nilOut, e: sm.nonGst, blk175, w }) : null;
-  const B1 = add(add(g('rev_perm'), blk175), r42 ? r42.rev : null), B2r = add(g('rev_temp'), held2b), C = add(add(add(Z(), A), B1, -1), B2r, -1);
+  const B1 = add(add(add(g('rev_perm'), blk175), notOurs), r42 ? r42.rev : null), B2r = add(g('rev_temp'), held2b), C = add(add(add(Z(), A), B1, -1), B2r, -1);
   const L = add(add(Z(), a), b);                                  // zero-rated with IGST is payable too (exports without payment carry 0)
   const RC = sm.rcm, credit = add(add(Z(), C), g('cl_open')), so = GR.setoff(L, credit);
   // RCM liability must be paid in cash; RCM ITC is already in 4(A)(3)
@@ -6191,7 +6192,7 @@ function draft3b(m, sm, client, claim = null) {
   H.forEach(k => { cashNeed[k] = r2(so.cash[k] + (RC[k] || 0) + int51[k] + late51[k]); cashUsed[k] = r2(Math.min(cashNeed[k], Math.max(0, cashLedger[k]))); deposit[k] = r2(cashNeed[k] - cashUsed[k]); });
   const sum = o => r2(H.reduce((s, k) => s + (+o[k] || 0), 0));
   return { from, itcSrc, a, b, c: sm.nilOut, d: RC, e: sm.nonGst, imp, isd, a5, A, B1, B2: B2r, C, D1: g('reclaim'), D2: sm.blocked, L, credit, so, cashNeed, cashUsed, deposit,
-    depositTotal: sum(deposit), cashTotal: sum(cashNeed), w, H, held2b, blk175, int51, late51, r42 };
+    depositTotal: sum(deposit), cashTotal: sum(cashNeed), w, H, held2b, blk175, notOurs, int51, late51, r42 };
 }
 
 /* =====================================================================
@@ -6403,7 +6404,7 @@ const RECO = (() => {
   function claim(list, reco, b2rows, o = {}) {
     const method = o.method || 'books_2b', dec = (reco && reco.dec) || {};
     const Z = () => ({ t: 0, ig: 0, cg: 0, sg: 0, cs: 0 }), add = (a, x) => { for (const f in a) a[f] = r2(a[f] + ((x && x[f]) || 0)); };
-    const c = Z(), held0 = Z(), carried = Z(), other = Z(), late = Z(), undecided = [], held2b = Z(), blocked = Z(), cnHeld = Z();
+    const c = Z(), held0 = Z(), carried = Z(), other = Z(), late = Z(), undecided = [], held2b = Z(), blocked = Z(), cnHeld = Z(), notOurs = Z();
     // v75: ITC in 2B that is not taken this month — the portal puts all 2B ITC in 4(A), so this goes to 4(B)(2) temporary reversal
     // v100: a credit note kept pending / rejected is simply not reduced from ITC this month (never a minus figure in 4(B)(2))
     const hold = (o, from2b) => { if (tax(o) < 0) { add(cnHeld, o); return; } add(held0, o); if (from2b) add(held2b, o); };
@@ -6415,6 +6416,7 @@ const RECO = (() => {
       if (it.st === 'claimed_before') return;                                   // claimed in an earlier month
       if (x && x.na && method !== 'books') return;                              // v102: ITC not available as per 2B — never claimed (goes to 4(D)(2)), even when the bill differs or is linked
       if (a === 'block' && tax(x || b) > 0) { add(blocked, x || b); return; }   // v100: blocked u/s 17(5) — shown in 4(A), reversed in 4(B)(1)
+      if ((a === 'notmine' || a === 'notours') && x && tax(x) > 0 && !b) { add(notOurs, x); return; }   // v180: not the client's purchase, still in 2B — never claimed, so a permanent reversal in 4(B)(1), not 4(B)(2)
       if (method === 'books') {                                                 // credit as per books; 2B only tracked
         if (b) { if ((dec[it.k] || {}).a === 'noclaim') hold(b, false); else addC(it, b); return; }
         if (it.st === '2b_only') { if (TAKE.includes(a)) addC(it, x); else { hold(x, true); if (!a) undecided.push(it); } }
@@ -6438,7 +6440,8 @@ const RECO = (() => {
     Object.defineProperty(c, 'took', { value: took, enumerable: false });
     if (method !== 'books') Object.defineProperty(c, 'held2b', { value: held2b, enumerable: false });   // read by draft3b
     Object.defineProperty(c, 'blocked175', { value: blocked, enumerable: false });
-    return { claim: c, held: held0, held2b, carried, other, late, undecided, blocked, cnHeld };
+    Object.defineProperty(c, 'notOurs', { value: notOurs, enumerable: false });   // v180: read by draft3b → 4(A)(5) and 4(B)(1)
+    return { claim: c, held: held0, held2b, carried, other, late, undecided, blocked, cnHeld, notOurs };
   }
   // bills that can be sent to the client to confirm (in 2B, not in books / no books), not yet answered
   const askable = (list, reco) => list.filter(it => (it.st === '2b_only' || it.st === 'imp_2b' || it.st === 'confirm') && !GR.effA(reco, it.k) && !(it.x && (it.x.rc || it.x.na)));
@@ -7471,7 +7474,7 @@ VIEWS.gst = async v => {
         <tr class="sub"><td colspan="5"><b>(A) ITC available (whether in full or part)</b></td></tr>
         ${tr('(1) Import of goods', D.imp, '', h4)}${tr('(2) Import of services', { ig: 0, cg: 0, sg: 0, cs: 0 }, '', h4)}${tr('(3) Inward supplies liable to reverse charge', D.d, '', h4)}${tr('(4) Inward supplies from ISD', D.isd, '', h4)}${tr('(5) All other ITC', D.a5, '', h4)}
         <tr class="sub"><td colspan="5"><b>(B) ITC reversed</b></td></tr>
-        ${tr(`(1) As per rules 38, 42 &amp; 43 of CGST Rules and section 17(5)${[D.blk175 && gTax(D.blk175) ? `${gst$(gTax(D.blk175))} blocked u/s 17(5)` : '', D.r42 && R42.tot(D.r42.rev) ? `${gst$(R42.tot(D.r42.rev))} common credit — <button class="link small" data-gt="cc">Rule 42/43 working</button>` : ''].filter(Boolean).map((x, i, A) => `${i ? '' : ' <span class="muted small">— incl. '}${x}${i === A.length - 1 ? '</span>' : ' + '}`).join('')}`, D.B1, '', h4)}${tr(`(2) Others (temporary reversal)${D.held2b && gTax(D.held2b) ? ` <span class="muted small">— incl. ${gst$(gTax(D.held2b))} in 2B not taken this month${gTax(D.B2) - gTax(D.held2b) > 0.5 ? ` + ${gst$(gTax(D.B2) - gTax(D.held2b))} typed` : ''}</span>` : ''}`, D.B2, gTax(D.B2) ? 'warn-row' : '', h4)}
+        ${tr(`(1) As per rules 38, 42 &amp; 43 of CGST Rules and section 17(5)${[D.blk175 && gTax(D.blk175) ? `${gst$(gTax(D.blk175))} blocked u/s 17(5)` : '', D.notOurs && gTax(D.notOurs) ? `${gst$(gTax(D.notOurs))} not our purchase (reject it in IMS)` : '', D.r42 && R42.tot(D.r42.rev) ? `${gst$(R42.tot(D.r42.rev))} common credit — <button class="link small" data-gt="cc">Rule 42/43 working</button>` : ''].filter(Boolean).map((x, i, A) => `${i ? '' : ' <span class="muted small">— incl. '}${x}${i === A.length - 1 ? '</span>' : ' + '}`).join('')}`, D.B1, '', h4)}${tr(`(2) Others (temporary reversal)${D.held2b && gTax(D.held2b) ? ` <span class="muted small">— incl. ${gst$(gTax(D.held2b))} in 2B not taken this month${gTax(D.B2) - gTax(D.held2b) > 0.5 ? ` + ${gst$(gTax(D.B2) - gTax(D.held2b))} typed` : ''}</span>` : ''}`, D.B2, gTax(D.B2) ? 'warn-row' : '', h4)}
         ${tr('<b>(C) Net ITC available (A) − (B)</b>', D.C, 'tot', h4)}
         <tr class="sub"><td colspan="5"><b>(D) Other details</b></td></tr>
         ${tr('(1) ITC reclaimed which was reversed under 4(B)(2) earlier', D.D1, '', h4)}${tr('(2) Ineligible ITC under section 16(4) &amp; ITC restricted due to PoS rules / not available in 2B', D.D2, '', h4)}
@@ -10828,7 +10831,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v179';
+const APP_VER = 'jlr-shell-v180';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
