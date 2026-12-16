@@ -3533,6 +3533,39 @@ async function bulkStaff(sel, done) {
   return m;
 }
 
+/* v183: client switched to QRMP — turn its open monthly GSTR-1 / GSTR-3B work into IFF / PMT-06 / the quarter's returns */
+function qrmpPlan(c, tasks) {
+  const Y = ['01','02','03','04','05','06','07','08','09','10','11','12','13','14','15','16','17','18','19','20','21','38'];
+  const catY = Y.includes(String(c.gstin || '').slice(0, 2));
+  const have = new Set(tasks.map(t => t.return_name + '|' + t.period)), out = [];
+  tasks.forEach(t => {
+    if (['Filed', 'Not applicable'].includes(t.status)) return;
+    const k = /^GSTR-?3B$/i.test(t.return_name) ? 'g3' : /^GSTR-?1$/i.test(t.return_name) ? 'g1' : null, ym = periodToMonth(t.period);
+    if (!k || !ym) return;
+    const Q = qrmpOf({ gst_scheme: 'QRMP' }, ym), [y, m] = ym.split('-').map(Number), due = d => iso(new Date(m === 12 ? y + 1 : y, m === 12 ? 0 : m, d));
+    let to;
+    if (!Q.qEnd) to = k === 'g1' ? { return_name: 'IFF', period: t.period, due_date: due(13) } : { return_name: 'PMT-06', period: t.period, due_date: due(25) };
+    else to = k === 'g1' ? { return_name: 'GSTR-1 (Quarterly)', period: Q.qp, due_date: due(13) } : { return_name: catY ? 'GSTR-3B (Quarterly, Cat Y)' : 'GSTR-3B (Quarterly)', period: Q.qp, due_date: due(catY ? 24 : 22) };
+    const clash = have.has(to.return_name + '|' + to.period);
+    out.push({ t, to, clash });
+    if (!clash) have.add(to.return_name + '|' + to.period);
+  });
+  return out;
+}
+async function toQrmpWork(c) {
+  const q = await must(sb.from('tasks').select('id,return_name,period,status,due_date').eq('client_id', c.id).limit(2000));
+  const plan = qrmpPlan(c, q.data || []);
+  if (!plan.length) return;
+  const txt = plan.slice(0, 12).map(p => `• ${p.t.return_name} ${p.t.period} → ${p.clash ? 'Not applicable (' + p.to.return_name + ' ' + p.to.period + ' already there)' : p.to.return_name + ' ' + p.to.period + ', due ' + fmtDate(p.to.due_date)}`).join('\n');
+  if (!confirm(`${c.name} is now QRMP. Change its open monthly GST work?\n\n${txt}${plan.length > 12 ? `\n…and ${plan.length - 12} more` : ''}`)) return;
+  let n = 0;
+  for (const p of plan) {
+    await must(sb.from('tasks').update(p.clash ? { status: 'Not applicable', remarks: `QRMP — ${p.to.return_name} ${p.to.period} instead` } : { ...p.to }).eq('id', p.t.id)); n++;
+  }
+  try { AUDIT.event('client_to_qrmp', `${c.name}: ${n} work item(s) changed`); } catch (_) {}
+  toast(`${n} work item(s) changed for QRMP`);
+}
+
 /* v25: client details check — code, name, PAN, GSTIN, phone and email are required */
 const REQ = '<b class="req" title="Required">*</b>';
 function clientProblems(rec, selfId = null) {
@@ -3675,7 +3708,10 @@ function editClient(c) {
         }
         route(); return;
       }
-      else await must(sb.from('clients').update(rec).eq('id', c.id));
+      else {
+        await must(sb.from('clients').update(rec).eq('id', c.id));
+        if (c.gst_scheme !== 'QRMP' && rec.gst_scheme === 'QRMP') await toQrmpWork({ ...c, ...rec }).catch(e => toast(friendly(e), true));   // v183
+      }
       toast('Saved'); route();
     }
   });
@@ -6920,6 +6956,14 @@ function trimSheet(X, ws) {
   R.e.r = Math.max(last, R.s.r); ws['!ref'] = X.utils.encode_range(R);
 }
 const prevMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso(d).slice(0, 7); };
+/* v183: QRMP — quarter of a month (Apr–Jun = Q1 … Jan–Mar = Q4), as the auto-work periods write it ("Q3 FY 2026-27") */
+function qrmpOf(c, ym) {
+  const [y, m] = String(ym || '').split('-').map(Number), on = !!c && c.gst_scheme === 'QRMP';
+  if (!y || !m) return { on: false };
+  const qEndM = Math.ceil(m / 3) * 3, mi = 3 - (qEndM - m), fy = m >= 4 ? y : y - 1, q = m >= 4 ? Math.ceil((m - 3) / 3) : 4;
+  const months = [qEndM - 2, qEndM - 1, qEndM].map(x => `${y}-${String(x).padStart(2, '0')}`);
+  return { on, qEnd: mi === 3, mi, months, qp: `Q${q} FY ${fy}-${String(fy + 1).slice(2)}`, label: `${MONTHS[qEndM - 3]}–${MONTHS[qEndM - 1]} ${y}`, endYm: months[2] };
+}
 const periodToMonth = p => { const m = String(p || '').match(/([A-Za-z]{3})[a-z]*[\s-]+(\d{4})/); if (!m) return ''; const i = MONTHS.findIndex(x => x.toLowerCase() === m[1].toLowerCase()); return i < 0 ? '' : `${m[2]}-${pad(i + 1)}`; };
 const gTax = o => GR.tax(o || {});
 // v90: GST review shows exact amounts (paise) — no rounding to rupees, so ITC / tax match the portal to the paisa
@@ -6951,14 +6995,29 @@ VIEWS.gst = async v => {
   const body = $('#grBody', v);
   if (!grClient) { body.innerHTML = '<div class="card"><p class="muted">Add a GSTIN to a client (Clients → Edit) to start.</p></div>'; return; }
   const c = clientById(grClient), period = grMonth + '-01';
-  const meth = () => c.itc_method || 'books_2b', gsum = m => GR.summarise(m, { method: meth(), match: c.reco_match });
+  const QR = qrmpOf(c, grMonth);   // v183
+  // v183: QRMP quarter-end — the quarterly GSTR-3B takes the purchases, 2B and decisions of the quarter's first two months too (sales: this month's GSTR-1, which holds the quarter)
+  let qPrev = [];
+  const qMerge = m => {
+    if (!QR.on || !QR.qEnd || !qPrev.length || !m) return m;
+    const all = [...qPrev, m], cat = k => { const L = all.map(x => x && x[k]).filter(Boolean); if (!L.length) return m[k];
+      const seen = new Map(); let u = 0;   // same document uploaded in two months (e.g. a quarterly 2B in Dec) counts once; rows without a number are all kept
+      L.forEach(d => (d.rows || []).forEach(r => seen.set(GR.normInv(r.i) ? GR.docKey(r) + '|' + (r.src || '') + '|' + (r.cn ? 1 : 0) + '|' + (r.rc ? 1 : 0) + '|' + Math.round(GR.tax(r) * 100) : 'u' + (u++), r)));
+      return { ...(m[k] || L[L.length - 1]), rows: [...seen.values()], nil: L.every(d => d.nil) || undefined, qtr: true }; };
+    const rc = all.map(x => (x && x.reco) || {});
+    const g1s = all.filter(x => x && x.g1 && (x.g1.sales || []).length), g1 = !g1s.length ? m.g1 : (() => { const seen = new Map(); let n0 = 0; g1s.forEach(x => x.g1.sales.forEach(r => seen.set(r.no ? `${r.ty || 'Invoice'}|${String(r.no).trim().toUpperCase()}|${r.rate ?? ''}` : 'row' + (n0++), r))); return { ...(m.g1 || g1s[g1s.length - 1].g1), sales: [...seen.values()] }; })();
+    return { ...m, sales: cat('sales'), g1, purchases: cat('purchases'), gstr2b: cat('gstr2b'), reco: { ...(m.reco || {}), dec: Object.assign({}, ...rc.map(x => x.dec || {})), ans: Object.assign({}, ...rc.map(x => x.ans || {})) } };
+  };
+  const meth = () => c.itc_method || 'books_2b', gsum = m => GR.summarise(qMerge(m), { method: meth(), match: c.reco_match });
+  const retLabel = k => !QR.on ? REV.KIND[k].label : k === 'gstr1' ? (QR.qEnd ? 'GSTR-1 (Quarterly)' : 'IFF') : (QR.qEnd ? 'GSTR-3B (Quarterly)' : 'PMT-06');
+  if (QR.on && QR.qEnd) { const qr = await gmRange(grClient, 'period,purchases,gstr2b,reco,sales,g1,gstr3b,summary', q => q.in('period', QR.months.slice(0, 2).map(x => x + '-01'))); qPrev = qr.error ? [] : (qr.data || []); }
   loadClientRules(grClient).catch(() => {});
   const r = await gmOne(grClient, period);
   if (r.error) { body.innerHTML = '<div class="card"><p class="note">GST review is not set up yet — run <b>update-gst-review.sql</b> in Supabase.</p></div>'; return; }
   { const la = $('#grLoadedAt', v); if (la) la.textContent = 'Updated ' + new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }); }
   let row = r.data || { client_id: grClient, period, status: 'Draft' }, recoHist = null, revs = await REV.load(c, period).catch(() => ({ gstr1: null, gstr3b: null }));
   // v38: this month's GSTR-1 / GSTR-3B work items (to know Filed and to upload the acknowledgement from here)
-  const loadGT = async () => { const q = await safe(sb.from('tasks').select('id,client_id,return_name,period,status,due_date,arn,filed_on').eq('client_id', c.id).limit(800)); return (q.data || []).filter(t => REV.kindOf(t.return_name) && periodToMonth(t.period) === grMonth); };
+  const loadGT = async () => { const q = await safe(sb.from('tasks').select('id,client_id,return_name,period,status,due_date,arn,filed_on').eq('client_id', c.id).limit(800)); return (q.data || []).filter(t => REV.kindOf(t.return_name) && (periodToMonth(t.period) === grMonth || (QR.on && QR.qEnd && t.period === QR.qp))); };
   let gtasks = await loadGT().catch(() => []), G3gate = { ok: true, why: [] }, FL = { gstr1: [], gstr3b: [] };
   const taskOf = k => gtasks.filter(t => REV.kindOf(t.return_name) === k).sort((a, b) => (a.status === 'Filed') - (b.status === 'Filed'))[0] || null;
   const g1FiledTk = () => { const t = taskOf('gstr1'); return t && t.status === 'Filed' ? t : null; };
@@ -6973,7 +7032,7 @@ VIEWS.gst = async v => {
     const before = o.undo ? null : Object.fromEntries(Object.keys(patch).filter(k => k !== 'summary').map(k => [k, row[k] === undefined ? null : JSON.parse(JSON.stringify(row[k]))]));
     const next = { ...row, ...patch };
     const sm = gsum(next);
-    const st2 = recoHist ? itcState(sm, next) : null, d3s = draft3b(next, sm, c, st2 && st2.ready ? st2.cl.claim : null);
+    const st2 = recoHist ? itcState(sm, next) : null, d3s = draft3b(qMerge(next), sm, c, st2 && st2.ready ? st2.cl.claim : null);
     patch.summary = { ...sm.trend, sales_n: sm.counts.sales, b2b_n: sm.counts.b2b, cash_draft: d3s.cashTotal, cash: { ...d3s.cashNeed }, cash_total: next.gstr3b && next.gstr3b.cash ? sm.trend.cash : d3s.cashTotal, deposit: d3s.depositTotal, at: new Date().toISOString(), t3b: t3bOf(d3s), ...(d3s.r42 ? { r42: R42.snap(d3s.r42) } : {}) };
     const { data } = await must(sb.from('gst_months').upsert({ client_id: grClient, period, ...patch }, { onConflict: 'client_id,period' }).select('id,client_id,period,status,verified_by,verified_at,updated_at,updated_by').single());
     row = { ...next, ...patch, ...(data || {}) }; gmcPut('*', row);   // v122: only small columns come back — the rest is what we just sent
@@ -7014,10 +7073,11 @@ VIEWS.gst = async v => {
     const from = new Date(period + 'T00:00:00'); from.setMonth(from.getMonth() - 18);
     const r = await gmRange(grClient, 'period,purchases,gstr2b,reco,status', q => q.gte('period', iso(from)).lt('period', period).order('period'));
     recoHist = r.error ? [] : (r.data || []);
+    if (QR.on && QR.qEnd) recoHist = recoHist.filter(h => !QR.months.includes(String(h.period).slice(0, 7)));   // v183: Oct / Nov bills are claimed in the quarter's 3B
   }
   // everything the ITC step needs, worked out once per render
   function itcState(sm, row0) {
-    const row = row0 || rowNow(), M = meth(), B2 = (row.gstr2b || {}).rows || [], reco = row.reco || {}, dec = reco.dec || {}, asked = (reco.ask && reco.ask.items) || {};
+    const row = qMerge(row0 || rowNow()), M = meth(), B2 = (row.gstr2b || {}).rows || [], reco = row.reco || {}, dec = reco.dec || {}, asked = (reco.ask && reco.ask.items) || {};
     const nil2b = !!(row.gstr2b && row.gstr2b.nil), noP = !((row.purchases || {}).rows || []).length;
     const ready = M === '2b_confirm' ? B2.length > 0 || nil2b : !!sm.rec || (nil2b && noP);   // v181: nil 2B and no purchases — nothing to reconcile
     if (!ready) return { M, ready, reco, dec, asked, decideN: 0, openN: 0, list: [], undecided: [], toAsk: [], toMiss: [], missed: {}, sup: [], cl: null, cf: { missing: [], now: [], cleared: [] }, lw: { late: [], wait: [] } };
@@ -7039,6 +7099,8 @@ VIEWS.gst = async v => {
   // v38: GSTR-3B goes for verification only when 2B is complete (2B in, reco ready, nothing left to decide)
   function gate3(sm, st) {
     if (nilOf('gstr3b')) return { ok: true, why: [] };
+    if (QR.on && !QR.qEnd) return { ok: true, why: [] };   // v183: PMT-06 month — 2B is not needed to pay
+    const row = qMerge(rowNow());
     const M = meth(), why = [], [y, m] = grMonth.split('-').map(Number), nx = new Date(y, m, 14);
     if (!row.gstr2b) why.push(`GSTR-2B is not added yet — ${nx <= new Date() ? 'on the portal since' : 'it comes on'} ${nx.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} (upload, or send it with the JLR GST helper)`);
     else if (M !== '2b_confirm' && !row.purchases && !row.gstr2b.nil) why.push('The purchase register is not added');
@@ -7057,12 +7119,12 @@ VIEWS.gst = async v => {
       return L; };
     const n1 = nilOf('gstr1'), n3 = nilOf('gstr3b');
     FL.gstr1 = mk([['Data received', row.sales || row.g1 || n1], ['Workings done', n1 || ok('s1') || (row.g1 && (row.g1.sales || []).length)], ['Sent for verification', SENT.includes(a.RS)], ['Verified — ready to file', OKD.includes(a.RS)], ['Filed', a.filed]], a.RS);
-    FL.gstr3b = mk([['Data received', row.purchases || row.gstr2b || n3], ['2B complete', G3gate.ok], ['Workings done', n3 || ok('s3')], ['Sent for verification', SENT.includes(b.RS)], ['Payment & ready to file', OKD.includes(b.RS)], ['Filed', b.filed]], b.RS);
+    FL.gstr3b = mk([['Data received', row.purchases || row.gstr2b || n3], ['2B complete', G3gate.ok], ['Workings done', n3 || ok('s3')], ['Sent for verification', SENT.includes(b.RS)], [QR.on && !QR.qEnd ? 'Payment' : 'Payment & ready to file', OKD.includes(b.RS)], [QR.on && !QR.qEnd ? 'Paid (PMT-06)' : 'Filed', b.filed]], b.RS);
   }
   const flowNow = k => { const L = FL[k], cur = L.find(x => x.cur); return cur ? [cur.bad ? 'Changes needed' : (cur.l === 'Filed' ? 'Ready to file' : 'Next: ' + cur.l), cur.bad ? 'bad' : cur.l === 'Filed' ? 'ok' : 'info'] : ['Filed ✓', 'ok']; };
   const flowHtml = (k, small) => `<ol class="rf ${small ? 'rf-sm' : ''}" aria-label="${REV.KIND[k].label} status">${FL[k].map((x, i) => `<li class="${x.d ? 'done' : ''} ${x.cur ? 'cur' : ''} ${x.bad ? 'bad' : ''}" ${x.cur ? 'aria-current="step"' : ''}><span class="rf-n">${x.d ? '✓' : x.bad ? '!' : i + 1}</span>${esc(x.l)}</li>`).join('')}</ol>`;
   const retTabs = on => { const t = k => { const [l, tone] = flowNow(k); return `<span class="grt-p ${tone}">${esc(l)}</span>`; };
-    return `<nav class="grt grt2" aria-label="Returns">${['gstr1', 'gstr3b'].map(k => `<button class="grt-b ${on === k ? 'on' : ''}" data-ret="${k}" ${on === k ? 'aria-current="page"' : ''}><b>${REV.KIND[k].label}</b>${t(k)}</button>`).join('')}</nav>`; };
+    return `<nav class="grt grt2" aria-label="Returns">${['gstr1', 'gstr3b'].map(k => `<button class="grt-b ${on === k ? 'on' : ''}" data-ret="${k}" ${on === k ? 'aria-current="page"' : ''}><b>${esc(retLabel(k))}</b>${t(k)}</button>`).join('')}</nav>`; };
   const undoBtn = () => {   // v70
     const b = $('#grUndo', v); if (!b) return; const st = GRUNDO[ukey] || [], u = st[st.length - 1];
     b.disabled = !u; b.title = u ? `Undo ${u.label} (${u.at.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}, ${u.by})${st.length > 1 ? ` · ${st.length} steps can be undone` : ''}` : 'Nothing to undo yet';
@@ -7085,7 +7147,7 @@ VIEWS.gst = async v => {
   async function render() {
     undoBtn();
     if (!recoHist) { body.innerHTML = '<div class="loading">Loading…</div>'; await loadHist(); }
-    const sm = gsum(row), M = meth(), st = itcState(sm), D3 = draft3b(row, sm, c, st.ready ? st.cl.claim : null), mLabel = (() => { const [y, m] = grMonth.split('-'); return `${MONTHS_FULL[+m - 1]} ${y}`; })();
+    const sm = gsum(row), M = meth(), st = itcState(sm), D3 = draft3b(qMerge(row), sm, c, st.ready ? st.cl.claim : null), mLabel = (() => { const [y, m] = grMonth.split('-'); return `${MONTHS_FULL[+m - 1]} ${y}`; })();
     const S = row.sales, P = row.purchases, B = row.gstr2b, G3 = row.gstr3b, G1f = row.gstr1;
     const g1chk = sm.checks.find(x => /vs GSTR-1$|vs GSTR-1 \(/.test(x.label));
     const RST = { sent_client: ['Filed & sent to client ✓', 'ok'], approved: ['Approved — file now', 'ok'], changes: ['Changes needed', 'bad'], sent: ['Waiting for the senior', 'warn'] };
@@ -7123,7 +7185,26 @@ VIEWS.gst = async v => {
       return `<li class="${x.d ? 'done' : ''} ${x.cur ? 'cur' : ''} ${x.bad ? 'bad' : ''} ${on ? 'sel' : ''}"><button type="button" data-rs="${k}:${i + 1}" ${on ? 'aria-current="step"' : ''}><span class="rf-n">${x.d ? '✓' : x.bad ? '!' : i + 1}</span>${esc(x.l)}</button></li>`; }).join('')}</ol>`;
     const myTodo = todoOf(sm, st, stat).filter(t => t[1] === RET);
     const lock = RET === 'gstr3b' && !G3gate.ok && !SENT.includes((revs.gstr3b || {}).state) && SN <= 4 ? `<div class="rf-lock" role="note"><b>Send for verification is locked until 2B is complete.</b> You can still work on purchases and the draft 3B. ${G3gate.why.map(esc).join(' · ')}</div>` : '';
-    const bar = retTabs(RET) + `<section class="rf-w"><div class="rf-h"><h2>${RET === 'gstr1' ? 'GSTR-1 workspace' : 'GSTR-3B workspace'}</h2><span class="muted small">Click a step to open it</span><span class="spacer" style="flex:1"></span>${nilOf(RET) ? `<span class="pill b small">NIL return</span><button class="link small" data-nil="${RET}" data-nilx="1">Not nil</button>` : `<button class="btn sm" data-nil="${RET}" title="No ${RET === 'gstr1' ? 'sales' : 'sales, ITC or tax'} this month">Mark as Nil return</button>`}</div>${flowNav(RET)}${lock}
+    // v183: QRMP — what this month's return is
+    const qrNote = (() => {
+      if (!QR.on) return '';
+      const wrong = gtasks.filter(t => /^GSTR-?(1|3B)$/i.test(t.return_name) && !['Filed', 'Not applicable'].includes(t.status));
+      const fixW = wrong.length ? `<p class="note warn small" style="margin:8px 0 0">${esc(c.name)} is QRMP but has monthly work: ${wrong.map(t => esc(t.return_name + ' ' + t.period)).join(', ')}. <button class="btn sm" data-toqrmp>Fix work items</button> (turns them into IFF / PMT-06 / the quarter's returns)</p>` : '';
+      return fixW + qrText();
+    })();
+    function qrText() {
+      const [y, m] = grMonth.split('-').map(Number), nx = (d) => new Date(m === 12 ? y + 1 : y, m === 12 ? 0 : m, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+      const mon = ym => MONTHS[+ym.slice(5, 7) - 1], qd = GST_22.includes(String(c.gstin || '').slice(0, 2)) ? 22 : 24;
+      if (RET === 'gstr1') return `<p class="note small" style="margin:8px 0 0"><b>QRMP client.</b> ${QR.qEnd ? `This month is the <b>GSTR-1 (Quarterly)</b> for ${QR.label} — due ${nx(13)}. On the portal it holds ${mon(grMonth)}'s B2B and the B2C of the whole quarter; B2B already given in IFF for ${QR.months.slice(0, 2).map(mon).join(' / ')} is not repeated.` : `This month is <b>IFF</b> (B2B invoices only, optional) — by ${nx(13)}. B2C sales go in the quarter's GSTR-1 in ${mon(QR.endYm)}.`}</p>`;
+      if (!QR.qEnd) return `<p class="note small" style="margin:8px 0 0"><b>QRMP client — no GSTR-3B for ${MONTHS_FULL[m - 1]}.</b> Pay this month's tax with <b>PMT-06 by ${nx(25)}</b>. The <b>cash to deposit</b> in the draft below is the self-assessment amount (tax on this month's sales less ITC); or pay 35% of last quarter's cash (fixed sum). The quarter's GSTR-3B (${QR.label}) is done in ${MONTHS_FULL[+QR.endYm.slice(5, 7) - 1]}.</p>`;
+      const nP = qPrev.reduce((t, x) => t + (((x.purchases || {}).rows || []).length), 0), nB = qPrev.reduce((t, x) => t + (((x.gstr2b || {}).rows || []).length), 0);
+      const paid = qPrev.map(x => [mon(String(x.period).slice(0, 7)), +((x.summary || {}).deposit || 0)]).filter(x => x[1]);
+      return `<div class="note small" style="margin:8px 0 0"><b>QRMP client — GSTR-3B (Quarterly) for ${QR.label}</b>, due ${nx(qd)}.<ul style="margin:4px 0 0 18px;padding:0">
+        <li>Sales (3.1): best from the filed quarterly GSTR-1 (<b>Fetch</b> on the GSTR-1 tab — the portal's summary includes the IFF invoices). Until then, this month's sales${qPrev.some(x => x.sales || (x.g1 && (x.g1.sales || []).length)) ? ` plus the IFF / sales of ${QR.months.slice(0, 2).map(mon).join(' and ')}` : ''}.</li>
+        <li>Purchases and 2B: ${qPrev.length && (nP || nB) ? `${nP ? nP + ' purchase line(s)' : ''}${nP && nB ? ' and ' : ''}${nB ? nB + ' 2B document(s)' : ''} of ${QR.months.slice(0, 2).map(mon).join(' / ')} are added to this month's` : `only this month's — add the whole quarter here, or in ${QR.months.slice(0, 2).map(mon).join(' / ')} (they are added automatically)`}. A document uploaded in two months counts once.</li>
+        <li>Tax paid with PMT-06${paid.length ? ` (worked out: ${paid.map(p => `${p[0]} ${gst$(p[1])}`).join(', ')})` : ''} is in the cash ledger — enter the <b>Tax</b> balance under <b>RCM, reversal &amp; ledger balances</b> so it is used here.</li></ul></div>`;
+    }
+    const bar = retTabs(RET) + qrNote + `<section class="rf-w"><div class="rf-h"><h2>${esc(retLabel(RET))} workspace</h2><span class="muted small">Click a step to open it</span><span class="spacer" style="flex:1"></span>${nilOf(RET) ? `<span class="pill b small">NIL return</span><button class="link small" data-nil="${RET}" data-nilx="1">Not nil</button>` : `<button class="btn sm" data-nil="${RET}" title="No ${RET === 'gstr1' ? 'sales' : 'sales, ITC or tax'} this month">Mark as Nil return</button>`}</div>${flowNav(RET)}${lock}
       ${nilOf(RET) ? `<p class="note small" style="margin:6px 0 0"><b>${RET === 'gstr1' ? 'GSTR-1' : 'GSTR-3B'} is a NIL return this month</b>${(((row.reco || {}).nil || {})[RET === 'gstr1' ? 'g1' : 'g3b'] || {}).by ? ` · marked by ${esc(profName(row.reco.nil[RET === 'gstr1' ? 'g1' : 'g3b'].by) || '')}` : ''}. Send it for verification to the senior as usual, file it (portal, or SMS <code>NIL ${RET === 'gstr1' ? 'R1' : '3B'} ${esc(c.gstin || '')} ${grMonth.slice(5, 7)}${grMonth.slice(0, 4)}</code> to 14409), then upload the acknowledgement.</p>` : ''}
       ${myTodo.length ? `<div class="gr-todo" aria-label="To do">${myTodo.slice(0, 4).map(t => `<button class="gr-todo-i" data-rs="${t[1]}:${t[2]}" ${t[3] ? `data-rf2="${t[3]}"` : ''}><span>${esc(t[0])}</span><span aria-hidden="true">›</span></button>`).join('')}</div>` : ''}</section>`;
     const myRules = grRules.filter(r => r.client_id === c.id && r.active !== false).length;
@@ -7253,7 +7334,7 @@ VIEWS.gst = async v => {
       ${remH}${sentH}</section>`;
   }
   async function revAction(act, kind, btn) {
-    const sm = gsum(row), st = itcState(sm), D3 = draft3b(row, sm, c, st.ready ? st.cl.claim : null), K = REV.KIND[kind], rev = revs[kind];
+    const sm = gsum(row), st = itcState(sm), D3 = draft3b(qMerge(row), sm, c, st.ready ? st.cl.claim : null), K = REV.KIND[kind], rev = revs[kind];
     if (act === 'wa') {
       const txt = `Dear ${c.contact_person || c.name}, your ${K.label} for ${REV.mon(period)} is filed. The acknowledgement and workings have been emailed to you, and you can also download them from your client portal: ${new URL('portal.html', location.href).href} — ${settings.firm_name || cfg.FIRM_NAME || ''}`;
       tgSendOrOpen(txt, c.phone); return;
@@ -7455,7 +7536,7 @@ VIEWS.gst = async v => {
   function renderDraft3b(o, sm, st) {
     st = st || itcState(sm);
     if (!sm.counts.sales && !sm.counts.b2b && !sm.counts.purchases && !row.gstr1) { o.innerHTML = '<p class="muted">Add the GSTR-1 (filed) or sales register, and GSTR-2B (or the purchase register), to see the draft GSTR-3B.</p>'; return; }
-    const D = draft3b(row, sm, c, st.ready ? st.cl.claim : null), G3 = row.gstr3b, h4 = ['ig', 'cg', 'sg', 'cs'];
+    const D = draft3b(qMerge(row), sm, c, st.ready ? st.cl.claim : null), G3 = row.gstr3b, h4 = ['ig', 'cg', 'sg', 'cs'];
     const tr = (l, x, cls = '', keys = H5) => `<tr class="${cls}"><td>${l}</td>${cells(x, keys)}</tr>`;
     const FROM = { gstr1: 'as per GSTR-1 filed', gstr1w: 'as per GSTR-1 (copied from our working)', sales: 'as per sales register — GSTR-1 filed not added' }[D.from];
     const anyW = ['rcm_add', 'rcm_unreg', 'int', 'late', 'rev_perm', 'rev_temp', 'reclaim', 'cl_open', 'cash_open', 'cash_int', 'cash_pen', 'cash_fee', 'cash_oth'].some(k => D.w[k] && h4.some(h => +D.w[k][h]));
@@ -7534,7 +7615,7 @@ VIEWS.gst = async v => {
   function renderCC(o, sm, st) {
     st = st || itcState(sm);
     if (!R42.on(c)) { o.innerHTML = `<p class="muted">Common credit is off for ${esc(c.name)}. Switch it on in <button class="link" data-itcm2>ITC method</button> if this client has exempt supplies (e.g. a hospital).</p>`; const b = $('[data-itcm2]', o); if (b) b.onclick = () => itcMethodDialog(); return; }
-    const D = draft3b(row, sm, c, st.ready ? st.cl.claim : null), R = D.r42, reco = row.reco || {}, use = reco.use || {}, h4 = ['ig', 'cg', 'sg', 'cs'];
+    const D = draft3b(qMerge(row), sm, c, st.ready ? st.cl.claim : null), R = D.r42, reco = row.reco || {}, use = reco.use || {}, h4 = ['ig', 'cg', 'sg', 'cs'];
     const took = (st.ready && st.cl.claim && st.cl.claim.took) || [];
     const pct = R.ratio === null ? '—' : (R.ratio * 100).toFixed(2) + '%';
     const tr4 = (l, x, cls = '') => `<tr class="${cls}"><td>${l}</td>${h4.map(h => `<td class="r">${gst$((x || {})[h] || 0)}</td>`).join('')}<td class="r"><b>${gst$(R42.tot(x))}</b></td></tr>`;
@@ -8410,7 +8491,7 @@ VIEWS.gst = async v => {
   }
   // v60: the verified draft 3B figures (tables 3.1 and 4) for the add-on, which fills them into the portal's 3B
   async function g3SendToAddon() {
-    const sm2 = gsum(row), st2 = itcState(sm2), D = draft3b(row, sm2, c, st2.ready ? st2.cl.claim : null), F = t3bOf(D);
+    const sm2 = gsum(row), st2 = itcState(sm2), D = draft3b(qMerge(row), sm2, c, st2.ready ? st2.cl.claim : null), F = t3bOf(D);
     if (!F.a && !F.C) { toast('No GSTR-3B figures yet — finish step 3 first', true); return; }
     if (!(revs.gstr3b && ['approved', 'sent_client'].includes(revs.gstr3b.state)) && !confirm('GSTR-3B is not verified by the senior yet. Send the figures to the add-on anyway?')) return;
     const tx = x => x ? (x.ig || 0) + (x.cg || 0) + (x.sg || 0) + (x.cs || 0) : 0;
@@ -8469,6 +8550,7 @@ VIEWS.gst = async v => {
     if (d.tpl) template(d.tpl);
     if (d.clr) { if (!confirm('Remove this data for the month?')) return; await save({ [d.clr]: null }).catch(err => toast(friendly(err), true)); }
     if ('portalApi' in d) gstPortalFetch(c, grMonth, async patch => { await save(patch); }, d.portalApi || '');
+    if ('toqrmp' in d) { await toQrmpWork(c).catch(err => toast(friendly(err), true)); gtasks = await loadGT().catch(() => gtasks); render(); return; }   // v183
     if ('nil2b' in d) {   // v181: no GSTR-2B for the month (no purchases from registered suppliers) — counts as 2B added with no bills
       const P0 = ((row.purchases || {}).rows || []).filter(x => !x.rc && gTax(x) > 0);
       if (!confirm(`Mark GSTR-2B for ${grMonth} as NIL (no bills in 2B)?\n\nNo ITC from 2B will be taken this month.${P0.length ? `\n\n⚠ The purchase register has ${P0.length} bill(s) with GST — they will show as "missing in 2B". Check the portal before marking nil.` : ''}`)) return;
@@ -10774,7 +10856,7 @@ const REV = (() => {
   }
   // ===== v36: two rounds a month — GSTR-1 (before the 11th) and GSTR-3B (after 2B) =====
   const KIND = { gstr1: { label: 'GSTR-1', short: 'GSTR 1', file: 'GSTR1' }, gstr3b: { label: 'GSTR-3B', short: 'GSTR 3B', file: 'GSTR3B' } }, KINDS = ['gstr1', 'gstr3b'];
-  const kindOf = name => /^GSTR-?3B/i.test(name || '') ? 'gstr3b' : /^GSTR-?1(?![0-9A-Z])/i.test(name || '') ? 'gstr1' : null;
+  const kindOf = name => /^(GSTR-?3B|PMT-?06)/i.test(name || '') ? 'gstr3b' : /^(GSTR-?1(?![0-9A-Z])|IFF)/i.test(name || '') ? 'gstr1' : null;   // v183: QRMP — IFF in the GSTR-1 slot, PMT-06 in the GSTR-3B slot
   const monShort = period => `${MONTHS[+period.slice(5, 7) - 1]} ${period.slice(2, 4)}`;
   const mmyyyy = period => period.slice(5, 7) + period.slice(0, 4);
   const inr = v => 'Rs ' + (+v || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -10864,7 +10946,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v182';
+const APP_VER = 'jlr-shell-v183';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
