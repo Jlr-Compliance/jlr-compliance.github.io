@@ -5919,7 +5919,8 @@ const GR = (() => {
     ['rc', ['reverse charge', 'supply attract reverse charge', 'rcm', 'rcm y/n'], ['reverse charge', 'rcm']],
     ['nt', ['non taxable', 'non taxable value', 'non gst', 'nil rated', 'exempt', 'exempted', 'nil/exempt', 'exempt value', 'nil rated value'], ['non taxable', 'nil rated', 'exempt']],
     ['br', ['branch', 'branch name', 'branch code', 'location', 'unit', 'division', 'site', 'our gstin', 'company gstin'], ['branch']],
-    ['na', ['itc availability', 'itc available'], ['itc availability']]
+    ['na', ['itc availability', 'itc available'], ['itc availability']],
+    ['rs', ['reason'], []]   // v184: 2B "Reason" (why ITC is not available) — kept with the row
   ];
   // v61: the supplier's own invoice no / date (needed to match 2B) win over our voucher no / date when both are there
   const PREF = { i: ['vendor ref', 'vendor ref no', 'vendor invoice no', 'vendor inv no', 'supplier invoice no', 'supplier inv no', 'supplier ref', 'party invoice no', 'party inv no', 'party bill no', 'party ref no'],
@@ -5983,7 +5984,7 @@ const GR = (() => {
           t: r2(t), ig: r2(ig), cg: r2(cg), sg: r2(sg), cs: r2(cs), v: r2(Math.abs(v)), src: section.toUpperCase() }); continue; }
       out.push({ g: String(get(row, 'g') || '').trim().toUpperCase(), n: String(get(row, 'n') || '').trim(), i: String(get(row, 'i') ?? '').trim() || String(get(row, 'i2') ?? '').trim(), d: toDate(get(row, 'd')),
         t: r2(sign * t), ig: r2(sign * ig), cg: r2(sign * cg), sg: r2(sign * sg), cs: r2(sign * cs), v: r2(sign * Math.abs(v)),
-        cn: cn || undefined, rc: /^y/i.test(String(get(row, 'rc'))) || undefined, na: /^n/i.test(String(get(row, 'na'))) || undefined, src: section || undefined, br: br || undefined, nt: nt ? r2(sign * nt) : undefined });
+        cn: cn || undefined, rc: /^y/i.test(String(get(row, 'rc'))) || undefined, na: /^n/i.test(String(get(row, 'na'))) || undefined, rs: (/^n/i.test(String(get(row, 'na'))) && String(get(row, 'rs') ?? '').trim()) || undefined, src: section || undefined, br: br || undefined, nt: nt ? r2(sign * nt) : undefined });
     }
     // v61: some accounting software exports a register with every bill negative (credit side) — turn it the right way round;
     // the few positive lines are then returns / debit notes
@@ -6458,7 +6459,7 @@ const RECO = (() => {
       const a = GR.effA(reco, it.k), x = it.x, b = it.b;
       if ((x && x.rc) || (b && b.rc)) return;                                  // reverse charge — cash, see draft 3B
       if (it.st === 'claimed_before') return;                                   // claimed in an earlier month
-      if (x && x.na && method !== 'books') return;                              // v102: ITC not available as per 2B — never claimed (goes to 4(D)(2)), even when the bill differs or is linked
+      if (x && x.na) return;                                                    // v102 / v184: ITC not available as per 2B (place-of-supply rule, Sec 16(4)) — never claimed under any ITC method; the portal shows it in 4(D)(2)
       if (a === 'block' && tax(x || b) > 0) { add(blocked, x || b); return; }   // v100: blocked u/s 17(5) — shown in 4(A), reversed in 4(B)(1)
       if ((a === 'notmine' || a === 'notours') && x && tax(x) > 0 && !b) { add(notOurs, x); return; }   // v180: not the client's purchase, still in 2B — never claimed, so a permanent reversal in 4(B)(1), not 4(B)(2)
       if (method === 'books') {                                                 // credit as per books; 2B only tracked
@@ -7896,7 +7897,7 @@ VIEWS.gst = async v => {
           ${rows.slice(0, 500).map(x => { const d = x.b || x.x, s = RECO.ims(x, eff(x.k)), w = WHY[x.st] || ['', ''];
             return `<tr><td class="wrap"><b>${esc(d.n || (x.x && x.x.n) || '')}</b><div class="muted small">${d.g === 'IMPORT' ? 'Customs (ICEGATE)' : esc(d.g)}</div>${x.st === 'gstin_diff' || (x.x && x.b && x.x.g !== x.b.g && x.how && /^inv_tax/.test(x.how)) ? `<div class="small late">2B GSTIN: ${esc(x.x.g)}${x.x.n && x.x.n !== x.b.n ? ' · ' + esc(x.x.n) : ''}</div>` : ''}</td>
               <td>${esc(x.b ? x.b.i : x.x.i)}${x.x && x.b && GR.normInv(x.x.i) !== GR.normInv(x.b.i) ? `<div class="muted small">2B: ${esc(x.x.i)}</div>` : ''}<div class="muted small"><span class="tag-ty">${GR.typeOf(x.x || d)}</span> ${dt(d.d)}</div></td>
-              <td><span class="pill ${w[1]} small">${w[0]}</span>${x.how === 'inv_tax_gstin' ? '<div class="tiny late" style="margin-top:3px">GSTIN differs — matched on bill no + tax</div>' : ''}${x.st === 'mismatch' && x.b && x.x ? (() => {   // v65: say what differs — taxable value, GST, or the IGST / CGST+SGST split
+              <td><span class="pill ${w[1]} small">${w[0]}</span>${x.x && x.x.na ? `<div class="tiny late" style="margin-top:3px">${x.x.rs ? esc(x.x.rs) + ' — ' : ''}not claimed; goes to 4(D)(2)</div>` : ''}${x.how === 'inv_tax_gstin' ? '<div class="tiny late" style="margin-top:3px">GSTIN differs — matched on bill no + tax</div>' : ''}${x.st === 'mismatch' && x.b && x.x ? (() => {   // v65: say what differs — taxable value, GST, or the IGST / CGST+SGST split
                 const tb = x.b.t || 0, t2 = x.x.t || 0, l = [];
                 const dv = GR.r2(gTax(x.b) - gTax(x.x)); l.push(`${dv > 0 ? 'Books' : '2B'} ₹${Math.abs(dv).toLocaleString('en-IN')} more GST`);
                 if ((x.b.ig ? 1 : 0) !== (x.x.ig ? 1 : 0)) l.push(`Books ${x.b.ig ? 'IGST' : 'CGST+SGST'} · 2B ${x.x.ig ? 'IGST' : 'CGST+SGST'}`);
@@ -10946,7 +10947,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v183';
+const APP_VER = 'jlr-shell-v184';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
