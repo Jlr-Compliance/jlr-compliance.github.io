@@ -6105,7 +6105,7 @@ const GR = (() => {
     const RCM_OUT = ['notours', 'notmine', 'hold', 'skip', 'reject', 'noclaim'], rcmOut = r => RCM_OUT.includes(effA(m.reco, docKey(r)));
     const itc2b = fix(sum(B, r => !r.na && !r.rc)), blocked = fix(sum(B, r => r.na)), rcm2b = fix(sum(B, r => r.rc && !r.na && !rcmOut(r))), rcmHeld = fix(sum(B, r => r.rc && !r.na && rcmOut(r)));
     const itcBooks = fix(sum(P, r => !r.rc)), rcmBooks = fix(sum(P, r => r.rc));
-    const has2b = B.length > 0;
+    const has2b = B.length > 0 || !!(m.gstr2b && m.gstr2b.nil);   // v181: 2B marked nil = 2B with no bills (no ITC from 2B this month)
     let itcBase = has2b ? itc2b : itcBooks, itcFrom = has2b ? '2b' : 'books', waiting = 0;
     if (method === 'books' && P.length) { itcBase = itcBooks; itcFrom = 'books'; }
     if (method === '2b_confirm' && has2b) {
@@ -6982,7 +6982,7 @@ VIEWS.gst = async v => {
     render();
   };
   const by = () => ({ at: new Date().toISOString(), by: me.id });
-  const srcLine = d => d ? `<span class="muted small">${d.source === 'api' ? 'From GST portal' : d.source === 'working' ? '<span class="late">Copied from our working — not from the portal</span>' : d.file ? esc(d.file) : 'Entered'} · ${new Date(d.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}${d.by ? ' · ' + esc(profName(d.by)) : ''}</span>` : '<span class="muted small">Not added</span>';
+  const srcLine = d => d ? `<span class="muted small">${d.nil ? 'Marked nil (no 2B)' : d.source === 'api' ? 'From GST portal' : d.source === 'working' ? '<span class="late">Copied from our working — not from the portal</span>' : d.file ? esc(d.file) : 'Entered'} · ${new Date(d.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}${d.by ? ' · ' + esc(profName(d.by)) : ''}</span>` : '<span class="muted small">Not added</span>';
   const card = (k, title, d, info, btns) => `<div class="gr-src ${d ? 'ok' : ''}"><div class="gr-src-h"><span class="gr-dot" aria-hidden="true"></span><b>${title}</b></div>
       <div class="small">${info}</div>${srcLine(d)}<div class="gr-src-b">${btns}${d ? `<button class="link small danger-t" data-clr="${k}">Remove</button>` : ''}</div></div>`;
 
@@ -7010,12 +7010,13 @@ VIEWS.gst = async v => {
   // everything the ITC step needs, worked out once per render
   function itcState(sm, row0) {
     const row = row0 || rowNow(), M = meth(), B2 = (row.gstr2b || {}).rows || [], reco = row.reco || {}, dec = reco.dec || {}, asked = (reco.ask && reco.ask.items) || {};
-    const ready = M === '2b_confirm' ? B2.length > 0 : !!sm.rec;
+    const nil2b = !!(row.gstr2b && row.gstr2b.nil), noP = !((row.purchases || {}).rows || []).length;
+    const ready = M === '2b_confirm' ? B2.length > 0 || nil2b : !!sm.rec || (nil2b && noP);   // v181: nil 2B and no purchases — nothing to reconcile
     if (!ready) return { M, ready, reco, dec, asked, decideN: 0, openN: 0, list: [], undecided: [], toAsk: [], toMiss: [], missed: {}, sup: [], cl: null, cf: { missing: [], now: [], cleared: [] }, lw: { late: [], wait: [] } };
     const before = M === '2b_confirm' ? null : RECO.claimedBefore(recoHist || []);
     const cf = M === '2b_confirm' ? { missing: [], now: [], cleared: [], nowByKey: new Map() } : RECO.carry(recoHist || [], row, before, c.reco_match);
     const eff = k => GR.effA(reco, k);
-    const list = (M === '2b_confirm' ? RECO.confirmItems(B2) : RECO.items(sm.rec, cf, before))
+    const list = (M === '2b_confirm' ? RECO.confirmItems(B2) : sm.rec ? RECO.items(sm.rec, cf, before) : [])
       .map(it => it.st === 'confirm' ? { ...it, st2: eff(it.k) ? 'c_' + (GR.ANS_TAKE.includes(eff(it.k)) ? 'take' : eff(it.k) === 'notmine' || eff(it.k) === 'notours' ? 'notmine' : 'skip') : asked[it.k] ? 'c_asked' : 'c_new' } : it);
     const lw = RECO.lateAndWaiting(recoHist || [], period), cl = RECO.claim(list, reco, B2, { method: M, late: lw.late }), hideM = !!c.hide_missing2b;
     // v88: client setting "Missing in 2B" off → no missing-bill follow-up (suppliers keep only amount-differs documents); ITC is unchanged (still as per 2B)
@@ -7032,7 +7033,7 @@ VIEWS.gst = async v => {
     if (nilOf('gstr3b')) return { ok: true, why: [] };
     const M = meth(), why = [], [y, m] = grMonth.split('-').map(Number), nx = new Date(y, m, 14);
     if (!row.gstr2b) why.push(`GSTR-2B is not added yet — ${nx <= new Date() ? 'on the portal since' : 'it comes on'} ${nx.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} (upload, or send it with the JLR GST helper)`);
-    else if (M !== '2b_confirm' && !row.purchases) why.push('The purchase register is not added');
+    else if (M !== '2b_confirm' && !row.purchases && !row.gstr2b.nil) why.push('The purchase register is not added');
     else if (!st.ready) why.push('2B vs books is not ready');
     if (st.ready && st.decideN) why.push(`${st.decideN} bill${st.decideN > 1 ? 's' : ''} still to decide in 2B vs books`);
     return { ok: !why.length, why };
@@ -7157,7 +7158,7 @@ VIEWS.gst = async v => {
       if (SN === 1) {
         const g1src = row.g1 && (row.g1.sales || []).length ? 'GSTR-1 workings' : S ? 'sales register' : '';
         content = `<div class="grcs">${M === '2b_confirm' ? '' : chip('purchases', 'Purchase register', P, P ? `${P.rows.length} bills · ITC ${gst$(gTax(sm.itcBooks))}` : '', `<button class="btn sm" data-up="purchases" title="${P ? 'Upload another register (e.g. Expenses) to add to it, or a corrected file to replace it' : ''}">${P ? 'Add / replace' : 'Upload'}</button><button class="btn sm" data-tally="purchases" title="Read this month's purchase vouchers from Tally Prime on this computer">From Tally</button><button class="btn sm" data-bills>Read bills</button><button class="link small" data-tpl="purchases">Template</button>`)}
-          ${chip('gstr2b', 'GSTR-2B', B, B ? `${B.rows.length} bills · ITC ${gst$(gTax(sm.itc2b))}` : '', `<button class="btn sm" data-up="gstr2b">${B ? 'Replace' : 'Upload'}</button><button class="link small" data-portal-api>From JLR GST helper</button>`)}
+          ${chip('gstr2b', 'GSTR-2B', B, B ? (B.nil ? 'Nil — no 2B this month' : `${B.rows.length} bills · ITC ${gst$(gTax(sm.itc2b))}`) : '', `<button class="btn sm" data-up="gstr2b">${B ? 'Replace' : 'Upload'}</button><button class="link small" data-portal-api>From JLR GST helper</button>${B ? '' : '<button class="link small" data-nil2b title="No 2B on the portal for this month — no purchases from registered suppliers">No 2B (nil)</button>'}`)}
           <div class="grc meta ${g1src ? 'ok' : ''}"><div class="grc-b"><small>Sales (outward)</small><b>${g1src ? 'From ' + g1src : 'From GSTR-1'}</b><small>${g1src ? `taxable ${gst$(sm.out.t)} · tax ${gst$(gTax(sm.out))}` : 'Add GSTR-1 data first'}</small></div><div class="grc-a"><button class="link small" data-rs="gstr1:${g1src ? 2 : 1}">Open</button></div></div>
           <div class="grc meta"><div class="grc-b"><small>ITC method</small><b>${ITCM[M][0]}</b></div><div class="grc-a"><button class="link small" data-itcm>Change</button></div></div>
           <div class="grc meta"><div class="grc-b"><small>Client rules</small><b>${myRules}</b></div><div class="grc-a"><button class="link small" data-rules>Open</button></div></div></div>`;
@@ -7417,7 +7418,8 @@ VIEWS.gst = async v => {
   function renderBills(o, k, sm) {
     const d = row[k], title = k === 'purchases' ? 'Purchase register — as per books' : 'GSTR-2B — as per 2B';
     if (k === 'purchases' && meth() === '2b_confirm') { o.innerHTML = `<h3 style="margin-top:0">${title}</h3><p class="muted">Not used for ${esc(c.name)} — ITC method is “2B — client confirms”. <button class="link" data-itcm>Change</button></p>`; return; }
-    if (!d) { o.innerHTML = `<h3 style="margin-top:0">${title}</h3><p class="muted">Not added yet.</p><div class="toolbar"><button class="btn primary" data-up="${k}">Upload</button>${k === 'purchases' ? '<button class="btn" data-bills>Read bills</button><button class="link small" data-tpl="purchases">Template</button>' : '<button class="btn" data-portal-api>Fetch from portal</button>'}</div>`; return; }
+    if (!d) { o.innerHTML = `<h3 style="margin-top:0">${title}</h3><p class="muted">Not added yet.</p><div class="toolbar"><button class="btn primary" data-up="${k}">Upload</button>${k === 'purchases' ? '<button class="btn" data-bills>Read bills</button><button class="link small" data-tpl="purchases">Template</button>' : '<button class="btn" data-portal-api>Fetch from portal</button><button class="btn ghost" data-nil2b title="No 2B on the portal for this month">No 2B this month (nil)</button>'}</div>`; return; }
+    if (k === 'gstr2b' && d.nil) { o.innerHTML = `<h3 style="margin-top:0">${title}</h3><p><b>Nil 2B</b> — no bills in GSTR-2B for this month, so no ITC from 2B. ${srcLine(d)}</p><div class="toolbar"><button class="btn sm" data-up="gstr2b">Upload 2B instead</button><button class="btn sm" data-portal-api>Fetch from portal</button><button class="link small danger-t" data-clr="gstr2b">Remove</button></div>`; return; }
     const rows = d.rows || [], S = {};
     if (k === 'gstr2b') rows.forEach(r => { const key = (r.src || 'B2B') + (r.na ? ' · ITC not available' : r.rc ? ' · reverse charge' : ''); const z = S[key] = S[key] || { n: 0, t: 0, ig: 0, cg: 0, sg: 0, cs: 0 }; z.n++; H5.forEach(h => z[h] = GR.r2(z[h] + (+r[h] || 0))); });
     else rows.forEach(r => { const key = r.cn ? 'Credit notes' : r.rc ? 'Reverse charge' : 'Invoices'; const z = S[key] = S[key] || { n: 0, t: 0, ig: 0, cg: 0, sg: 0, cs: 0 }; z.n++; H5.forEach(h => z[h] = GR.r2(z[h] + (+r[h] || 0))); });
@@ -8441,6 +8443,11 @@ VIEWS.gst = async v => {
     if (d.tpl) template(d.tpl);
     if (d.clr) { if (!confirm('Remove this data for the month?')) return; await save({ [d.clr]: null }).catch(err => toast(friendly(err), true)); }
     if ('portalApi' in d) gstPortalFetch(c, grMonth, async patch => { await save(patch); }, d.portalApi || '');
+    if ('nil2b' in d) {   // v181: no GSTR-2B for the month (no purchases from registered suppliers) — counts as 2B added with no bills
+      const P0 = ((row.purchases || {}).rows || []).filter(x => !x.rc && gTax(x) > 0);
+      if (!confirm(`Mark GSTR-2B for ${grMonth} as NIL (no bills in 2B)?\n\nNo ITC from 2B will be taken this month.${P0.length ? `\n\n⚠ The purchase register has ${P0.length} bill(s) with GST — they will show as "missing in 2B". Check the portal before marking nil.` : ''}`)) return;
+      await save({ gstr2b: { rows: [], nil: true, source: 'nil', at: new Date().toISOString(), by: me.id } }).then(() => toast('GSTR-2B marked nil for this month')).catch(err => toast(friendly(err), true));
+    }
     if ('g1copy' in d) {
       const o2 = gsum(row).out;
       if (row.gstr1 && row.gstr1.source === 'api' && !confirm('The filed GSTR-1 was fetched from the portal. Replace it with our working?')) return;
@@ -10831,7 +10838,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v180';
+const APP_VER = 'jlr-shell-v181';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
