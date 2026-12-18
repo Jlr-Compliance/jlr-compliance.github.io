@@ -5995,6 +5995,56 @@ const GR = (() => {
     return { rows: out, headerRow: best.r + 1, columns: Object.keys(m), flipped };
   }
   function gTaxOf(x) { return (x.ig || 0) + (x.cg || 0) + (x.sg || 0) + (x.cs || 0); }
+  /* v185: SAP Business One "input tax" GL extract — one line per GST ledger posting:
+     # | Transaction Number | JE Number | Document Type | GLAccount Code | GLAccount Name | Document Number | Customer/Vendor Code | Customer/Vendor Name |
+     Document Date | supplier invoice date | Reference Number | … | BP GST | taxable value | IGSTAmt | CGSTAmt | SGSTAmt | outgoing remarks
+     The supplier's invoice no is the Reference Number; the taxable value is repeated on every tax line of a document. */
+  function parseSapGl(rows, { own = '' } = {}) {
+    let hr = -1, ix = {};
+    for (let r = 0; r < Math.min(rows.length, 15); r++) {
+      const h = (rows[r] || []).map(H);
+      if (h.includes('transaction number') && h.some(x => /^gl ?account name$/.test(x)) && h.includes('reference number') && h.includes('document type')) {
+        const f = (...a) => h.findIndex(x => a.some(re => re.test(x)));
+        ix = { tr: f(/^transaction number$/), ty: f(/^document type$/), gl: f(/^gl ?account name$/), doc: f(/^document number$/), n: f(/^customer\/vendor name$/, /vendor name/), dd: f(/^document date$/),
+          sd: f(/^supplier invoice date$/), ref: f(/^reference number$/), g: f(/^bp gst/, /gstin/), t: f(/^taxable value$/), ig: f(/^igst ?amt$/, /^igst/), cg: f(/^cgst ?amt$/, /^cgst/), sg: f(/^sgst ?amt$/, /^sgst/), cs: f(/^cess/), rm: f(/remarks/) };
+        hr = r; break;
+      }
+    }
+    if (hr < 0 || ix.t < 0 || ix.ref < 0) return null;
+    const num = v => { const x = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(/,/g, '')); return isFinite(x) ? x : 0; }, str = v => String(v ?? '').trim();
+    const st = String(own || '').slice(0, 2), docs = new Map(), left = { other: {}, branch: { n: 0, tax: 0, list: [] }, noref: 0 };
+    for (let r = hr + 1; r < rows.length; r++) {
+      const R = rows[r] || [], ty = str(R[ix.ty]);
+      if (!ty || /^document type$/i.test(ty)) continue;                                   // blank / repeated heading
+      const gl = str(R[ix.gl]), ig = num(R[ix.ig]), cg = num(R[ix.cg]), sg = num(R[ix.sg]), cs = ix.cs >= 0 ? num(R[ix.cs]) : 0, tax = ig + cg + sg + cs;
+      if (!/a\/p (invoice|credit memo)|^a\/p|purchase/i.test(ty)) {                         // payments / journal entries: not supplier bills (import IGST on BOE, bank charges …)
+        const o = left.other[ty] = left.other[ty] || { n: 0, tax: 0, imp: 0 }; o.n++; o.tax = r2(o.tax + tax); if (/import/i.test(gl)) o.imp = r2(o.imp + tax); continue; }
+      const g = str(R[ix.g]).toUpperCase();
+      if (/-\s*[a-z]{3}\b/i.test(gl) && /\b(blr|bom|del|hyd|kol|pune|mum)\b/i.test(gl) || (st && /^\d{2}/.test(g) && g.slice(0, 2) !== st && (cg || sg) && !ig)) {   // another registration of the client (e.g. "Input CGST@9% - BLR")
+        left.branch.n++; left.branch.tax = r2(left.branch.tax + tax); const ref = str(R[ix.ref]) || str(R[ix.doc]); if (!left.branch.list.includes(ref)) left.branch.list.push(ref); continue; }
+      const key = str(R[ix.tr]) || str(R[ix.doc]) + '|' + r;
+      let d = docs.get(key);
+      if (!d) { d = { g, n: str(R[ix.n]), i: str(R[ix.ref]), d: toDate(R[ix.sd >= 0 && str(R[ix.sd]) ? ix.sd : ix.dd]), doc: str(R[ix.doc]), t: 0, ig: 0, cg: 0, sg: 0, cs: 0, cm: /credit/i.test(ty), gl: [] }; docs.set(key, d); }
+      if (Math.abs(num(R[ix.t])) > Math.abs(d.t)) d.t = num(R[ix.t]);
+      d.ig += ig; d.cg += cg; d.sg += sg; d.cs += cs; if (!d.g && g) d.g = g; if (!d.i && str(R[ix.ref])) d.i = str(R[ix.ref]); d.gl.push(gl);
+    }
+    const out = [], gOf = new Map();   // a credit memo often has no BP GST — take the supplier's GSTIN from its bills when the name has only one
+    docs.forEach(d => { if (d.g && d.n) { const k = d.n.toUpperCase(); gOf.set(k, gOf.has(k) && gOf.get(k) !== d.g ? '?' : d.g); } });
+    docs.forEach(d => { if (!d.g && d.n) { const g = gOf.get(d.n.toUpperCase()); if (g && g !== '?') { d.g = g; left.gFill = (left.gFill || 0) + 1; } } });
+    docs.forEach(d => {
+      const tax = d.ig + d.cg + d.sg + d.cs, neg = tax < 0 || (!tax && d.cm), t = neg ? -Math.abs(d.t) : Math.abs(d.t);
+      if (!d.i) { left.noref++; d.i = d.doc; }
+      out.push({ g: d.g, n: d.n, i: d.i, d: d.d, t: r2(t), ig: r2(d.ig), cg: r2(d.cg), sg: r2(d.sg), cs: r2(d.cs), cn: neg || undefined, ref: d.doc || undefined,
+        nt: !tax && t ? r2(t) : undefined });
+    });
+    const notes = [];
+    if (left.noref) notes.push(`${left.noref} bill(s) have no Reference Number — the SAP document number is used instead; they may not match 2B`);
+    if (left.branch.n) notes.push(`${left.branch.list.length} bill(s) of another registration left out (${left.branch.list.slice(0, 4).join(', ')}${left.branch.list.length > 4 ? '…' : ''}; tax ₹${left.branch.tax.toLocaleString('en-IN')})`);
+    if (left.gFill) notes.push(`${left.gFill} credit memo(s) / bill(s) had no BP GST — GSTIN taken from the same supplier's other bills`);
+    const L$ = v => '₹' + v.toLocaleString('en-IN');
+    Object.entries(left.other).forEach(([ty, o]) => notes.push(`${ty}: ${o.n} line(s) left out — not supplier bills${/journal/i.test(ty) ? ' (set-off / adjustment entries)' : ''}; tax ${L$(o.tax)}${o.imp > 0 ? `, of which import IGST ${L$(o.imp)} — import IGST comes from 2B IMPG / ICEGATE, not the purchase register` : ''}`));
+    return { rows: out, notes, columns: ['sap-gl'] };
+  }
   // ---------- GSTR-2B JSON (portal download or API) ----------
   function parse2BJson(obj) {
     let root = obj; for (let k = 0; k < 3 && root && !root.docdata && root.data; k++) root = root.data;
@@ -6188,7 +6238,7 @@ const GR = (() => {
     if (/B2BA/.test(s)) return 'B2B-A';
     return 'B2B';
   }
-  return { amt, normInv, cleanInv, panOf, digits, toDate, mapHeader, parseTable, parse2BJson, mergeDocs, setoff, reconcile, summarise, effA, ANS_TAKE, tax, gstinOk, r2, typeOf, docWord, impHeld, docKey };
+  return { amt, normInv, cleanInv, panOf, digits, toDate, mapHeader, parseTable, parseSapGl, parse2BJson, mergeDocs, setoff, reconcile, summarise, effA, ANS_TAKE, tax, gstinOk, r2, typeOf, docWord, impHeld, docKey };
 })();
 
 /* v33.3: Draft GSTR-3B in the portal's format. 3.1 from the filed GSTR-1 when there is one, else from the sales working.
@@ -8105,7 +8155,7 @@ VIEWS.gst = async v => {
     if (/\.zip$/i.test(f.name)) return toast('Please unzip the portal download first and upload the .json file inside', true);
     if (kind === 'sales') { try { return await salesToG1(f); } catch (e) { toast('Could not read the file: ' + friendly(e), true); return false; } }
     try {
-      let rows = [], meta = '';
+      let rows = [], meta = ''; const sapNotes = [];
       if (kind === 'gstr2b' && /\.json$/i.test(f.name)) {
         const p = GR.parse2BJson(JSON.parse(await f.text()));
         if (p.error) return toast(p.error, true);
@@ -8119,13 +8169,15 @@ VIEWS.gst = async v => {
         const use = kind === 'gstr2b' ? sheets.filter(s => /b2b|cdnr|b2ba|impg|isd/i.test(s.name)) : kind === 'purchases' ? sheets : sheets.slice(0, 1);
         let err = ''; const got = [];
         for (const s of (use.length ? use : sheets.slice(0, 1))) {
+          const sg = kind === 'purchases' ? GR.parseSapGl(s.rows, { own: c.gstin }) : null;   // v185: SAP input-tax GL extract (Reference Number = supplier invoice no)
+          if (sg) { rows = rows.concat(sg.rows); sapNotes.push(...sg.notes); got.push(`${s.name} (${sg.rows.length}, SAP ledger lines grouped per bill)`); continue; }
           const p = GR.parseTable(s.rows, { section: kind === 'gstr2b' ? s.name.toUpperCase().replace(/[^A-Z0-9]/g, '') : '' });
           if (p.error) { err = err || p.error; continue; }
           if (kind === 'purchases' && sheets.length > 1 && /summary|total|abstract|index/i.test(s.name)) continue;
           if ((p.rows || []).length) got.push(`${s.name} (${p.rows.length})`);
           rows = rows.concat(p.rows || []); meta = p.columns ? p.columns.join(',') : meta;
         }
-        if (got.length > 1) meta = 'sheets: ' + got.join(', ');
+        if (got.length > 1 || sapNotes.length || got.some(x => /SAP/.test(x))) meta = 'sheets: ' + got.join(', ');
         if (!rows.length && err) return toast(err, true);
       }
       if (!rows.length) return toast('No invoice rows found in this file', true);
@@ -8135,7 +8187,7 @@ VIEWS.gst = async v => {
       const t = rows.reduce((a, x) => a + gTax(x), 0), tx = rows.reduce((a, x) => a + (x.t || 0), 0);
       const label = { sales: 'sales register', purchases: 'purchase register', gstr2b: 'GSTR-2B' }[kind];
       const rl = RP.hits.length ? `\n\nClient rules applied:\n• ${RP.hits.map(h => `${h.n} bill(s): ${RULES.describe(h.r)}`).join('\n• ')}` : '';
-      const shs = meta.startsWith('sheets: ') ? `\nRead from ${meta.slice(8)}` : '';
+      const shs = (meta.startsWith('sheets: ') ? `\nRead from ${meta.slice(8)}` : '') + (sapNotes.length ? '\n\n• ' + sapNotes.join('\n• ') : '');
       const old = kind === 'purchases' && row.purchases && (row.purchases.rows || []).length ? row.purchases : null;
       if (old) {   // v64: second register for the same month (e.g. Bills + Expenses) → add to it, or replace
         const keys = new Set(old.rows.map(BILL.dupKey)), fresh = rows.filter(x => !GR.normInv(x.i) || !keys.has(BILL.dupKey(x))), dup = rows.length - fresh.length;
@@ -10947,7 +10999,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v184';
+const APP_VER = 'jlr-shell-v185';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
