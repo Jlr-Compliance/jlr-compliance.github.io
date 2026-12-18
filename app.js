@@ -8143,6 +8143,7 @@ VIEWS.gst = async v => {
   // ----- data in -----
   const pickFile = accept => new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => res(i.files[0]); i.click(); });
   async function upload(kind, given) {
+    try { await freshOrStop(); } catch (e) { toast(e.message, true); return false; }   // v186: an old tab must not read a register with old rules
     let f = given;
     if (!f && kind === 'sales') {   // v167: the sales register can also be invoice photos / PDFs — read like bills, as the client's own sales
       const fs = await pickFiles('.xlsx,.xls,.csv,.pdf,image/*'); if (!fs.length) return false;
@@ -10999,7 +11000,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v185';
+const APP_VER = 'jlr-shell-v186';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
