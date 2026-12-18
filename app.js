@@ -6533,7 +6533,7 @@ const RECO = (() => {
     if (method !== 'books') (b2rows || []).forEach(x => { if (/IMP|ISD/.test(x.src || '') && !x.na && !x.rc) { if (/IMP/.test(x.src || '') && GR.impHeld(reco, x)) hold(x, false); else { add(other, x); took.push({ k: GR.docKey(x), d: x }); } } });
     add(c, other);
     Object.defineProperty(c, 'took', { value: took, enumerable: false });
-    if (method !== 'books') Object.defineProperty(c, 'held2b', { value: held2b, enumerable: false });   // read by draft3b
+    Object.defineProperty(c, 'held2b', { value: held2b, enumerable: false });   // read by draft3b — v188: for every ITC method, like the portal and the workings Excel (4(A)(5) has all of 2B; what isn't taken is reversed in 4(B)(2))
     Object.defineProperty(c, 'blocked175', { value: blocked, enumerable: false });
     Object.defineProperty(c, 'notOurs', { value: notOurs, enumerable: false });   // v180: read by draft3b → 4(A)(5) and 4(B)(1)
     return { claim: c, held: held0, held2b, carried, other, late, undecided, blocked, cnHeld, notOurs };
@@ -8193,13 +8193,16 @@ VIEWS.gst = async v => {
       if (old) {   // v64: second register for the same month (e.g. Bills + Expenses) → add to it, or replace
         const keys = new Set(old.rows.map(BILL.dupKey)), fresh = rows.filter(x => !GR.normInv(x.i) || !keys.has(BILL.dupKey(x))), dup = rows.length - fresh.length;
         const ft = fresh.reduce((a, x) => a + gTax(x), 0), ot = old.rows.reduce((a, x) => a + gTax(x), 0);
+        const same = String(old.file || '').split(' + ').some(x => x.trim().toLowerCase() === f.name.toLowerCase());   // v187: the same file again = a re-read → Replace is the main button
         const pick = await new Promise(res => {
-          const m = modal(`Purchase register already saved for ${monthLabel(grMonth)}`, `<p style="margin-top:0"><b>${esc(f.name)}</b> — ${rows.length} documents · taxable ${gst$(tx)} · tax ${gst$(t)}${esc(shs).replace('\n', ' · ')}</p>
+          const m = modal(`Purchase register already saved for ${monthLabel(grMonth)}`, (same ? `<p class="note warn small" style="margin-top:0"><b>${esc(f.name)}</b> is already the saved register — to read it again with the latest rules, choose <b>Replace it</b>.</p>` : '') + `<p style="margin-top:0"><b>${esc(f.name)}</b> — ${rows.length} documents · taxable ${gst$(tx)} · tax ${gst$(t)}${esc(shs).replace('\n', ' · ')}</p>
             <p class="small">Already saved: <b>${esc(old.file || 'purchase register')}</b> — ${old.rows.length} documents · tax ${gst$(ot)}</p>
             <div class="gr-box" style="padding:10px 12px"><b>Add to it</b> <span class="muted small">— for a second register (e.g. Bills + Expenses).</span><br><span class="small">${fresh.length} new document${fresh.length === 1 ? '' : 's'} (tax ${gst$(ft)}) will be added → total ${old.rows.length + fresh.length}.${dup ? ` <b>${dup}</b> already in the register (same supplier GSTIN + bill no) will be skipped.` : ''}</span></div>
             <div class="gr-box" style="padding:10px 12px;margin-top:8px"><b>Replace it</b> <span class="muted small">— this file is a corrected / full register.</span><br><span class="small">The ${old.rows.length} saved documents are removed and only this file is kept.</span></div>${rl ? `<p class="small muted">${esc(rl.trim()).replace(/\n/g, '<br>')}</p>` : ''}`,
-            { saveText: `Add ${fresh.length} to it`, extra: '<button class="btn" data-rep>Replace it</button>', onSave: () => { res('add'); } });
-          $('[data-rep]', m.el).onclick = () => { res('replace'); m.close(); };
+            same ? { saveText: 'Replace it', extra: `<button class="btn" data-add>Add ${fresh.length} to it</button>`, onSave: () => { res('replace'); } }
+              : { saveText: `Add ${fresh.length} to it`, extra: '<button class="btn" data-rep>Replace it</button>', onSave: () => { res('add'); } });
+          if ($('[data-add]', m.el)) $('[data-add]', m.el).onclick = () => { res('add'); m.close(); };
+          if ($('[data-rep]', m.el)) $('[data-rep]', m.el).onclick = () => { res('replace'); m.close(); };
           $$('[data-x]', m.el).forEach(b => b.addEventListener('click', () => res(null)));
           m.el.addEventListener('mousedown', e => { if (e.target === m.el) res(null); });
         });
@@ -11000,7 +11003,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v186';
+const APP_VER = 'jlr-shell-v188';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
