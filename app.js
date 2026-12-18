@@ -4440,6 +4440,13 @@ function gmcPut(cols, r) {
 }
 const gmcCopy = r => r ? JSON.parse(JSON.stringify(r)) : r;
 // filter(q) adds the period filters / order / limit; cols = '*' or a column list
+/* v189: the client's earlier months (18 back) for the 2B look-back — the same rows GST review loads (loadHist) */
+async function itcHist(cid, period) {
+  try { const from = new Date(String(period).slice(0, 10) + 'T00:00:00'); from.setMonth(from.getMonth() - 18);
+    const pad = n => String(n).padStart(2, '0'), f = `${from.getFullYear()}-${pad(from.getMonth() + 1)}-01`;
+    const r = await gmRange(cid, 'period,purchases,gstr2b,reco,status', q => q.gte('period', f).lt('period', String(period).slice(0, 10)).order('period'));
+    return r.error ? null : (r.data || []); } catch (e) { console.warn(e); return null; }
+}
 async function gmRange(cid, cols, filter) {
   const st = await safe(filter(sb.from('gst_months').select('period,updated_at').eq('client_id', cid)));
   if (st.error) return { data: null, error: st.error };
@@ -10758,10 +10765,11 @@ async function downloadGstWorkings(c, period) {
   const g1tasks = (tk.data || []).map(t => ({ ...t, period: (periodToMonth(t.period) || '') + '-01' })).filter(t => t.period.length === 10 && t.period >= `${fyStart}-04-01` && t.period <= `${fyStart + 1}-03-01`);
   const sel = (gm.data || []).find(r => r.period === period);
   await addTallySnap(c, period, sel, months);   // v137
+  const hist2b = await itcHist(c.id, period);   // v189
   const out = await fillGstWorkings(XP, new Uint8Array(tpl), {
     client: { name: c.name, gstin: c.gstin, trade: c.trade_name || '' }, cc: c.cc || null, fy, month: GW_MONTHS[(m + 8) % 12], months,
     notices: nt.error ? [] : nt.data || [], g1tasks, preparedBy: me.full_name || me.email, verifiedBy: sel && sel.verified_by ? profName(sel.verified_by) : '',
-    itc2b: sel ? (() => { try { return REV.itc2bStatus(c, sel); } catch (e) { console.warn(e); return null; } })() : null });   // v99
+    itc2b: sel ? (() => { try { return REV.itc2bStatus(c, sel, hist2b); } catch (e) { console.warn(e); return null; } })() : null });   // v99 / v189: with earlier months
   const blob = new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `GST Workings - ${c.name} - FY ${fy}.xlsx`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -10852,11 +10860,14 @@ const REV = (() => {
   }
   // GST workings master (Excel) for the FY of this month
   // v93: every 2B document of the month with what was done with it (matched / claimed on client's request / not taken / blocked …)
-  function itc2bStatus(c, row) {
+  function itc2bStatus(c, row, hist) {   // v189: hist = the client's earlier months — same look-back as the screen (earlier bill now in 2B, claimed before)
     const B = (row.gstr2b || {}).rows || [];
     if (!B.length) { const P0 = (row.purchases || {}).rows || []; return P0.length ? Object.assign([], { books: GR.mergeDocs(P0).map(b => ({ b, status: 'GSTR-2B not added yet', claimed: false })) }) : null; }
     const M = c.itc_method || 'books_2b', reco = row.reco || {}, sm = GR.summarise(row, { method: M, match: c.reco_match });
-    const items = M === '2b_confirm' || !sm.rec ? RECO.confirmItems(B).map(it => ({ ...it, k: GR.docKey(it.x) })) : sm.rec.items.filter(it => it.x).map(it => ({ ...it, k: GR.docKey(it.b || it.x) }));
+    const H = Array.isArray(hist) ? hist : null, before = H && M !== '2b_confirm' ? RECO.claimedBefore(H) : null;
+    const cf = H && M !== '2b_confirm' && sm.rec ? RECO.carry(H, row, before, c.reco_match) : { missing: [], now: [], cleared: [], nowByKey: new Map() };
+    const recItems = sm.rec ? (H ? RECO.items(sm.rec, cf, before) : sm.rec.items) : [];
+    const items = M === '2b_confirm' || !sm.rec ? RECO.confirmItems(B).map(it => ({ ...it, k: GR.docKey(it.x) })) : recItems.filter(it => it.x).map(it => ({ ...it, k: GR.docKey(it.b || it.x) }));
     const S = (l, yes, blk) => [l, yes, !!blk];
     const statusOf = it => {
       const x = it.x, a = GR.effA(reco, it.k);
@@ -10870,6 +10881,7 @@ const REV = (() => {
       switch (it.st) {
         case 'matched': return a === 'noclaim' ? S('Matched with books — not claimed (ineligible)', false) : S('Matched with books — claimed', true);
         case 'not_avail': return S('ITC not available as per 2B — not claimed', false);
+        case 'carried': return S(`Bill booked in ${RECO.monthName(it.from)}, now in 2B — claimed this month`, true);   // v189
         case 'mismatch': return ['acc2b', 'ignore'].includes(a) ? S('Tax differs from books — claimed as per 2B', true) : a === 'accbooks' ? S('Tax differs — lower of books / 2B claimed, supplier to amend', true) : a === 'reject' ? S('Tax differs — rejected, not claimed', false) : S('Tax differs — lower of books / 2B claimed (pending decision)', true);
         case 'suggest': return a === 'link' ? S('Matched with books (bill no differs) — claimed', true) : a === 'notsame' ? S('Not in books — not claimed', false) : S('Possible match in books — pending, not claimed', false);
         case 'gstin_diff': return ['link', 'fixbooks'].includes(a) ? S('Matched with books (other GSTIN, same PAN) — claimed', true) : S('Same PAN, other GSTIN — pending, not claimed', false);
@@ -10885,6 +10897,7 @@ const REV = (() => {
       switch (it.st) {
         case 'matched': return a === 'noclaim' ? S('Matched in 2B — not claimed (ineligible)', false) : S('Matched in 2B — claimed', true);
         case 'not_avail': return S('In 2B, ITC not available — not claimed', false);
+        case 'claimed_before': return S(`Claimed in ${RECO.monthName(it.from)} — not again`, false);   // v189
         case 'mismatch': return ['acc2b', 'ignore'].includes(a) ? S('In 2B, tax differs — claimed as per 2B', true) : a === 'accbooks' ? S('In 2B, tax differs — lower claimed, supplier to amend', true) : a === 'reject' ? S('In 2B, tax differs — rejected, not claimed', false) : S('In 2B, tax differs — lower claimed (pending decision)', true);
         case 'suggest': return a === 'link' ? S('Matched in 2B (bill no differs) — claimed', true) : S('Not in 2B (possible match pending) — not claimed', false);
         case 'gstin_diff': return ['link', 'fixbooks'].includes(a) ? S('Matched in 2B (other GSTIN, same PAN) — claimed', true) : S('In 2B under another GSTIN — pending, not claimed', false);
@@ -10896,7 +10909,7 @@ const REV = (() => {
     const P = (row.purchases || {}).rows || [];
     let books = [];
     if (M === 'books' || M === '2b_confirm' || !sm.rec) books = GR.mergeDocs(P.filter(r => !r.rc)).map(b => ({ b, status: M === 'books' ? 'Credit as per books — claimed' : 'Not matched (client confirms 2B method)', claimed: M === 'books' }));
-    else books = sm.rec.items.filter(it => it.b).map(it => { const [status, claimed] = booksOf({ ...it, k: GR.docKey(it.b) }); return { b: it.b, x: it.x || null, status, claimed }; });
+    else books = recItems.filter(it => it.b).map(it => { const [status, claimed] = booksOf({ ...it, k: GR.docKey(it.b) }); return { b: it.b, x: it.x || null, status, claimed }; });
     GR.mergeDocs(P.filter(r => r.rc)).forEach(b => books.push({ b, status: 'Reverse charge — tax paid in cash, ITC in 4(A)(3)', claimed: true }));
     return Object.assign(b2, { books });
   }
@@ -10907,8 +10920,9 @@ const REV = (() => {
     const months = (gm.data || []).map(r => ({ period: r.period, g1: r.g1, sales: r.sales, gstr1: r.gstr1, purchases: r.purchases, gstr2b: r.gstr2b, gstr3b: r.gstr3b, reco: r.reco, status: r.status, summary: r.summary }));
     const sel = (gm.data || []).find(r => r.period === period);
     await addTallySnap(c, period, sel, months);   // v137
+    const hist2b = sel ? await itcHist(c.id, period) : null;   // v189
     const out = await fillGstWorkings(XP, new Uint8Array(tpl), { client: { name: c.name, gstin: c.gstin, trade: c.trade_name || '' }, cc: c.cc || null, fy, month: GW_MONTHS[(m + 8) % 12], months, notices: [], g1tasks: [],
-      preparedBy: me.full_name || me.email, verifiedBy: sel && sel.verified_by ? profName(sel.verified_by) : '', send: true, itc2b: sel ? itc2bStatus(c, sel) : null });
+      preparedBy: me.full_name || me.email, verifiedBy: sel && sel.verified_by ? profName(sel.verified_by) : '', send: true, itc2b: sel ? itc2bStatus(c, sel, hist2b) : null });
     return { blob: new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: `GST Workings - ${c.name} - FY ${fy}.xlsx` };
   }
   // ===== v36: two rounds a month — GSTR-1 (before the 11th) and GSTR-3B (after 2B) =====
@@ -11003,7 +11017,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v188';
+const APP_VER = 'jlr-shell-v189';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
