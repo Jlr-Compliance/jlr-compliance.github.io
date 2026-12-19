@@ -6260,7 +6260,7 @@ function draft3b(m, sm, client, claim = null) {
     from = 'gstr1';
     G1f.secs.forEach(s => { if (!s.sign) return; const zr = ['EXP', 'SEZWP', 'SEZWOP'].includes(s.nm) || (s.nm === 'CDNUR' && !(+s.ig || +s.cg || +s.sg));   // v85: tax-free unregistered notes = export notes → 3.1(b)
       add(zr ? b : a, s, s.sign); });
-  } else if (G1f) { from = G1f.source === 'working' ? 'gstr1w' : 'gstr1'; add(a, G1f); }
+  } else if (G1f) { from = G1f.source === 'working' ? 'gstr1w' : 'gstr1'; add(a, G1f); if (G1f.zr) { add(a, G1f.zr, -1); add(b, G1f.zr); } }   // v190: typed zero rated → 3.1(b)
   else if (m.g1 && (m.g1.sales || []).length && typeof G1 !== 'undefined') {
     const T = G1.summary(m.g1, client).tables, pick = k => T[k] ? { t: T[k].t, ig: T[k].ig, cg: T[k].cg, sg: T[k].sg, cs: T[k].cs } : null;
     ['B2B', 'B2CL', 'B2CS', 'AT'].forEach(k => add(a, pick(k))); ['CDNR', 'CDNUR', 'AT_ADJ'].forEach(k => add(a, pick(k), -1)); ['EXP', 'SEZ'].forEach(k => add(b, pick(k)));
@@ -6276,7 +6276,8 @@ function draft3b(m, sm, client, claim = null) {
   const notOurs = claim && claim.notOurs ? add(Z(), claim.notOurs) : Z(); add(a5, notOurs);       // v180: not our purchase but in 2B — in 4(A)(5), reversed in 4(B)(1)
   const A = add(add(add(add(Z(), imp), sm.rcm), isd), a5);
   // v104: common credit (Rule 42 inputs / services, Rule 43 capital goods) — reversal goes to 4(B)(1)
-  const r42 = R42.on(client) ? R42.calc({ m, claim, client, sm, a, b, c: sm.nilOut, e: sm.nonGst, blk175, w }) : null;
+  const c31 = G1f && G1f.nil ? { t: +G1f.nil.t || 0, ig: 0, cg: 0, sg: 0, cs: 0 } : sm.nilOut, e31 = G1f && G1f.ng ? { t: +G1f.ng.t || 0, ig: 0, cg: 0, sg: 0, cs: 0 } : sm.nonGst;   // v190: typed in GSTR-1 filed totals
+  const r42 = R42.on(client) ? R42.calc({ m, claim, client, sm, a, b, c: c31, e: e31, blk175, w }) : null;
   const B1 = add(add(add(g('rev_perm'), blk175), notOurs), r42 ? r42.rev : null), B2r = add(g('rev_temp'), held2b), C = add(add(add(Z(), A), B1, -1), B2r, -1);
   const L = add(add(Z(), a), b);                                  // zero-rated with IGST is payable too (exports without payment carry 0)
   const RC = sm.rcm, credit = add(add(Z(), C), g('cl_open')), so = GR.setoff(L, credit);
@@ -6293,7 +6294,7 @@ function draft3b(m, sm, client, claim = null) {
     cashIdle[k] = { tax: r2(Math.max(0, cashLedger[k]) - uT), int: r2(Math.max(0, cI[k]) - uI), fee: r2(Math.max(0, cF[k]) - uF), pen: r2(Math.max(0, cP[k])), oth: r2(Math.max(0, cO[k])) };
   });
   const sum = o => r2(H.reduce((s, k) => s + (+o[k] || 0), 0));
-  return { from, itcSrc, a, b, c: sm.nilOut, d: RC, e: sm.nonGst, imp, isd, a5, A, B1, B2: B2r, C, D1: g('reclaim'), D2: sm.blocked, L, credit, so, cashNeed, cashUsed, deposit,
+  return { from, itcSrc, a, b, c: c31, d: RC, e: e31, imp, isd, a5, A, B1, B2: B2r, C, D1: g('reclaim'), D2: sm.blocked, L, credit, so, cashNeed, cashUsed, deposit,
     depositTotal: sum(deposit), cashTotal: sum(cashNeed), w, H, held2b, blk175, notOurs, int51, late51, r42, cashBy, cashIdle };
 }
 
@@ -8436,11 +8437,27 @@ VIEWS.gst = async v => {
       ? `<h4 style="margin:0 0 6px">3.1(a) Outward taxable supplies</h4><div class="form-grid g5">${f('a', cur.t31a)}</div>
          <h4 style="margin:14px 0 6px">4(C) Net ITC available</h4><div class="form-grid g5">${f('x', cur.itc_net)}</div>
          <h4 style="margin:14px 0 6px">Tax paid in cash</h4><div class="form-grid g5">${f('y', cur.cash).replace(/name="y_/g, 'name="y_')}</div>`
-      : `<p class="muted small" style="margin-top:0">From the GSTR-1 summary on the portal (total of B2B, B2C, exports, less credit notes).</p><div class="form-grid g5">${f('a', cur)}</div>`;
+      : (() => {   // v190: zero-rated (exports / SEZ) and nil / exempt / non-GST typed separately → GSTR-3B 3.1(b), (c), (e)
+          const zr = cur.zr || {}, main = { t: GR.r2((+cur.t || 0) - (+zr.t || 0)), ig: GR.r2((+cur.ig || 0) - (+zr.ig || 0)), cg: cur.cg, sg: cur.sg, cs: GR.r2((+cur.cs || 0) - (+zr.cs || 0)) };
+          const one = (nm, lab, v) => `<label>${lab}<input type="number" step="0.01" name="${nm}" value="${v ?? ''}"></label>`;
+          return `<p class="muted small" style="margin-top:0">From the GSTR-1 summary on the portal.</p>
+          <h4 style="margin:0 0 6px">Taxable supplies — B2B, B2C, less credit notes <span class="muted small">(goes to 3.1(a))</span></h4><div class="form-grid g5">${f('a', cur.zr ? main : cur)}</div>
+          <h4 style="margin:14px 0 6px">Zero rated — exports and SEZ, with or without payment <span class="muted small">(3.1(b))</span></h4><div class="form-grid g5">${one('z_t', 'Taxable value', zr.t)}${one('z_ig', 'IGST', zr.ig)}${one('z_cs', 'Cess', zr.cs)}</div>
+          <h4 style="margin:14px 0 6px">Nil rated, exempted, non-GST <span class="muted small">(3.1(c) and 3.1(e) — GSTR-1 Table 8)</span></h4><div class="form-grid g5">${one('n_t', 'Nil rated + exempted', (cur.nil || {}).t)}${one('e_t', 'Non-GST', (cur.ng || {}).t)}</div>
+          <p class="muted small">Leave a box empty for nil. Nil / exempt left empty here is taken from the sales register.</p>`;
+        })();
     modal(kind === 'gstr3b' ? 'GSTR-3B filed figures' : 'GSTR-1 filed totals', body, { wide: true, saveText: 'Save',
       onSave: async el => {
         const g = (pre, keys) => Object.fromEntries(keys.map(k => [k, num(fv(el, `${pre}_${k}`))]));
-        const val = kind === 'gstr3b' ? { t31a: g('a', ['t', 'ig', 'cg', 'sg', 'cs']), itc_net: g('x', ['ig', 'cg', 'sg', 'cs']), cash: g('y', ['ig', 'cg', 'sg', 'cs']) } : g('a', ['t', 'ig', 'cg', 'sg', 'cs']);
+        let val;
+        if (kind === 'gstr3b') val = { t31a: g('a', ['t', 'ig', 'cg', 'sg', 'cs']), itc_net: g('x', ['ig', 'cg', 'sg', 'cs']), cash: g('y', ['ig', 'cg', 'sg', 'cs']) };
+        else {   // v190: t / ig / cs stay the GSTR-1 total (incl. zero rated) as before; zr, nil, ng are the parts
+          const A = g('a', ['t', 'ig', 'cg', 'sg', 'cs']), Zr = g('z', ['t', 'ig', 'cs']), has = k => String(fv(el, k)).trim() !== '';
+          val = { t: GR.r2(A.t + Zr.t), ig: GR.r2(A.ig + Zr.ig), cg: A.cg, sg: A.sg, cs: GR.r2(A.cs + Zr.cs) };
+          if (Zr.t || Zr.ig || Zr.cs) val.zr = { t: Zr.t, ig: Zr.ig, cg: 0, sg: 0, cs: Zr.cs };
+          if (has('n_t')) val.nil = { t: num(fv(el, 'n_t')) };
+          if (has('e_t')) val.ng = { t: num(fv(el, 'e_t')) };
+        }
         await save({ [kind]: { ...val, source: 'manual', ...by() } }); toast('Saved');
       } });
   }
@@ -11017,7 +11034,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v189';
+const APP_VER = 'jlr-shell-v190';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
