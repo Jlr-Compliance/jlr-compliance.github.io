@@ -8121,7 +8121,8 @@ VIEWS.gst = async v => {
     sheet('Reconciliation', rec, [24, 17, 28, 16, 16, 17, 11, 13, 13, 11, 11, 10, 10, 10, 10, 30, 18, 24, 10]);
     // v191: "2B vs Books" side by side, as in the office's own workings — Books on the left, the matching 2B document on the right; plus Matched and To decide
     const und = new Set((cl.undecided || []).map(x => x.k)), LINK = ['link', 'fixbooks'];
-    const isMatched = x => ['matched', 'imp_matched', 'carried'].includes(x.st) || (['suggest', 'gstin_diff'].includes(x.st) && LINK.includes(eff(x.k)));
+    // v192: the same groups as the tabs on screen — Matched = matched / ITC not available / imports; To decide = tax differs, possible match, other GSTIN (client-confirms method: not answered yet)
+    const isMatched = x => ['matched', 'not_avail', 'imp_matched', 'imp_diff'].includes(x.st), isDecide = x => M === '2b_confirm' ? und.has(x.k) : ['mismatch', 'suggest', 'gstin_diff'].includes(x.st);
     const sbs = (title, rows, note) => {
       const head = ['GSTIN', 'Supplier', 'Bill no', 'Date', 'Taxable', 'IGST', 'CGST', 'SGST', 'GSTIN of supplier', 'Trade/Legal name', 'Invoice number', 'Invoice date', 'Taxable value', 'Integrated tax', 'Central tax', 'State/UT tax', 'Tax difference (books − 2B)', 'Invoice matched', 'Tax matched', 'Status', 'Decision', 'Remarks'];
       const aoa = [[`${title} – ${c.name} (${c.gstin}) – ${mLabel}`], [note || ''], ['Books', '', '', '', '', '', '', '', 'GSTR-2B'], head];
@@ -8149,11 +8150,11 @@ VIEWS.gst = async v => {
       return ws;
     };
     const all = list.filter(x => x.b || x.x || x.eb);
-    const order = x => isMatched(x) ? 1 : und.has(x.k) ? 0 : 2;
+    const order = x => isDecide(x) ? 0 : isMatched(x) ? 1 : 2;
     const byS = arr => arr.slice().sort((p, q) => order(p) - order(q) || String((p.b || p.x || p.eb || {}).n || '').localeCompare(String((q.b || q.x || q.eb || {}).n || '')));
     X.utils.book_append_sheet(wb, sbs('2B vs Books', byS(all), 'Every bill: books on the left, the 2B document it matched on the right (blank = not found). To decide first, then matched, then the rest.'), '2B vs Books');
-    X.utils.book_append_sheet(wb, sbs('Matched', byS(all.filter(isMatched)), 'Bills matched with GSTR-2B (incl. linked with a different bill no / GSTIN of the same PAN, and earlier-month bills now in 2B).'), 'Matched');
-    X.utils.book_append_sheet(wb, sbs('To decide', byS(all.filter(x => und.has(x.k))), 'Bills still waiting for a decision in GST review → 2B vs books (tax differs, possible match, other GSTIN, in books not in 2B, in 2B not in books).'), 'To decide');
+    X.utils.book_append_sheet(wb, sbs('Matched', byS(all.filter(isMatched)), 'Same as the "Matched" tab in GST review → 2B vs books (earlier-month bills now in 2B are on "2B vs Books" and "Earlier months").'), 'Matched');
+    X.utils.book_append_sheet(wb, sbs('To decide', byS(all.filter(isDecide)), M === '2b_confirm' ? 'Bills the client has not answered yet.' : 'Same as the "To decide" tab: tax differs, possible match, same PAN other GSTIN — with the decision taken so far ("To decide" = not yet).'), 'To decide');
     sheet('Earlier months', [['Status', 'Month', 'Supplier GSTIN', 'Supplier', 'Bill', 'Date', 'Taxable', 'Tax', 'Now in 2B of / claim in', 'Last date to claim', 'Note'],
       ...cf.missing.map(e => ['Still missing from 2B', RECO.monthName(e.from), e.b.g, e.b.n, e.b.i, e.b.d, e.b.t, gTax(e.b), '', e.deadline.split('-').reverse().join('-'), e.note]),
       ...cf.now.map(e => ['Now in 2B', RECO.monthName(e.from), e.b.g, e.b.n, e.b.i, e.b.d, e.b.t, gTax(e.x), mLabel, '', e.note]),
@@ -11069,7 +11070,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v191';
+const APP_VER = 'jlr-shell-v192';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
