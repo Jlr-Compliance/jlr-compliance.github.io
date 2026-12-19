@@ -8119,6 +8119,41 @@ VIEWS.gst = async v => {
       rec.push([lab[x.st] + (x.how === 'inv_tax_gstin' ? ' (GSTIN differs)' : '') + (x.from ? ` (${RECO.monthName(x.from)})` : ''), GR.typeOf(x.x && x.x.g ? x.x : b), b.g || y.g, b.n || y.n, b.i || '', y.i || '', y.g && y.g !== b.g ? y.g : '', b.d || y.d, b.t ?? '', y.t ?? '', b.g ? gTax(b) : '', y.g ? gTax(y) : '', x.diff ?? '', y.ig ?? '', y.cg ?? '', y.sg ?? '',
         RECO.decLabel(x.st, d.a), a.a ? RECO.ansLabel(a.a) + (a.via === 'staff' ? ' (recorded)' : ' (client)') : (reco.mans || {})[x.k] ? ({ asked: 'Asked supplier', filed: 'Supplier says filed', notours: 'Not our bill / cancelled' }[reco.mans[x.k].a] || reco.mans[x.k].a) + ' (client)' : (reco.miss && reco.miss.items || {})[x.k] ? 'Sent to client' : '', d.note || a.note || '', s ? (s.a === 'NA' ? 'Not in IMS' : s.a) : '']); });
     sheet('Reconciliation', rec, [24, 17, 28, 16, 16, 17, 11, 13, 13, 11, 11, 10, 10, 10, 10, 30, 18, 24, 10]);
+    // v191: "2B vs Books" side by side, as in the office's own workings — Books on the left, the matching 2B document on the right; plus Matched and To decide
+    const und = new Set((cl.undecided || []).map(x => x.k)), LINK = ['link', 'fixbooks'];
+    const isMatched = x => ['matched', 'imp_matched', 'carried'].includes(x.st) || (['suggest', 'gstin_diff'].includes(x.st) && LINK.includes(eff(x.k)));
+    const sbs = (title, rows, note) => {
+      const head = ['GSTIN', 'Supplier', 'Bill no', 'Date', 'Taxable', 'IGST', 'CGST', 'SGST', 'GSTIN of supplier', 'Trade/Legal name', 'Invoice number', 'Invoice date', 'Taxable value', 'Integrated tax', 'Central tax', 'State/UT tax', 'Tax difference (books − 2B)', 'Invoice matched', 'Tax matched', 'Status', 'Decision', 'Remarks'];
+      const aoa = [[`${title} – ${c.name} (${c.gstin}) – ${mLabel}`], [note || ''], ['Books', '', '', '', '', '', '', '', 'GSTR-2B'], head];
+      const num = v => (v === '' || v == null ? '' : +v || 0);
+      rows.forEach(x => {
+        const b = x.b || (x.st === 'carried' ? x.eb : null), y = x.x || null, d = dec[x.k] || {}, a = eff(x.k);
+        const tb = b ? gTax(b) : 0, ty = y ? gTax(y) : 0;
+        aoa.push([b ? b.g || '' : '', b ? b.n || '' : '', b ? b.i || '' : '', b ? b.d || '' : '', b ? num(b.t) : '', b ? num(b.ig) : '', b ? num(b.cg) : '', b ? num(b.sg) : '',
+          y ? y.g || '' : '', y ? y.n || '' : '', y ? y.i || '' : '', y ? y.d || '' : '', y ? num(y.t) : '', y ? num(y.ig) : '', y ? num(y.cg) : '', y ? num(y.sg) : '',
+          b && y ? GR.r2(tb - ty) : '', b && y ? (GR.normInv(b.i) === GR.normInv(y.i) ? 'TRUE' : 'FALSE') : '', b && y ? (Math.abs(tb - ty) <= RECO.TOL ? 'TRUE' : 'FALSE') : '',
+          lab[x.st] + (x.from ? ` (${RECO.monthName(x.from)})` : ''), a ? RECO.decLabel(x.st, a) : und.has(x.k) ? 'To decide' : '', d.note || (x.st === 'claimed_before' ? `Claimed in ${RECO.monthName(x.from)}` : '')]);
+      });
+      const n0 = 5, n1 = aoa.length, ws = X.utils.aoa_to_sheet(aoa);
+      if (n1 >= n0) {   // totals (follow the filter, like the office sheet) and the books − 2B difference
+        const R = n1 + 1, col = ['E', 'F', 'G', 'H', 'M', 'N', 'O', 'P', 'Q'];
+        X.utils.sheet_add_aoa(ws, [['Total']], { origin: `A${R}` });
+        col.forEach(L => { ws[`${L}${R}`] = { t: 'n', f: `SUBTOTAL(9,${L}${n0}:${L}${n1})` }; });
+        X.utils.sheet_add_aoa(ws, [['Difference (books − 2B)']], { origin: `A${R + 1}` });
+        [['E', 'M'], ['F', 'N'], ['G', 'O'], ['H', 'P']].forEach(([l, r]) => { ws[`${l}${R + 1}`] = { t: 'n', f: `${l}${R}-${r}${R}` }; });
+        ws['!ref'] = `A1:V${R + 1}`;
+      }
+      ws['!merges'] = [{ s: { r: 2, c: 0 }, e: { r: 2, c: 7 } }, { s: { r: 2, c: 8 }, e: { r: 2, c: 15 } }];
+      ws['!autofilter'] = { ref: `A4:V${Math.max(4, n1)}` };
+      ws['!cols'] = [17, 30, 18, 11, 13, 11, 11, 11, 17, 30, 18, 11, 13, 11, 11, 11, 14, 10, 10, 26, 24, 30].map(w => ({ wch: w }));
+      return ws;
+    };
+    const all = list.filter(x => x.b || x.x || x.eb);
+    const order = x => isMatched(x) ? 1 : und.has(x.k) ? 0 : 2;
+    const byS = arr => arr.slice().sort((p, q) => order(p) - order(q) || String((p.b || p.x || p.eb || {}).n || '').localeCompare(String((q.b || q.x || q.eb || {}).n || '')));
+    X.utils.book_append_sheet(wb, sbs('2B vs Books', byS(all), 'Every bill: books on the left, the 2B document it matched on the right (blank = not found). To decide first, then matched, then the rest.'), '2B vs Books');
+    X.utils.book_append_sheet(wb, sbs('Matched', byS(all.filter(isMatched)), 'Bills matched with GSTR-2B (incl. linked with a different bill no / GSTIN of the same PAN, and earlier-month bills now in 2B).'), 'Matched');
+    X.utils.book_append_sheet(wb, sbs('To decide', byS(all.filter(x => und.has(x.k))), 'Bills still waiting for a decision in GST review → 2B vs books (tax differs, possible match, other GSTIN, in books not in 2B, in 2B not in books).'), 'To decide');
     sheet('Earlier months', [['Status', 'Month', 'Supplier GSTIN', 'Supplier', 'Bill', 'Date', 'Taxable', 'Tax', 'Now in 2B of / claim in', 'Last date to claim', 'Note'],
       ...cf.missing.map(e => ['Still missing from 2B', RECO.monthName(e.from), e.b.g, e.b.n, e.b.i, e.b.d, e.b.t, gTax(e.b), '', e.deadline.split('-').reverse().join('-'), e.note]),
       ...cf.now.map(e => ['Now in 2B', RECO.monthName(e.from), e.b.g, e.b.n, e.b.i, e.b.d, e.b.t, gTax(e.x), mLabel, '', e.note]),
@@ -11034,7 +11069,7 @@ const REV = (() => {
 })();
 
 // v78: this tab's code version — when a newer app is uploaded, offer Reload and block mails from old code
-const APP_VER = 'jlr-shell-v190';
+const APP_VER = 'jlr-shell-v191';
 let appStale = false;
 async function checkAppVer() {
   try { const t = await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' }).then(r => r.text()); const live = (t.match(/jlr-shell-v\d+/) || [])[0];
